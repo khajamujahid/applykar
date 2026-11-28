@@ -59,7 +59,7 @@
     { key: "non_compete", pattern: /non-?compete|non-?solicit|restrictive covenant|agreement.{0,60}(prevent|restrict|limit)|bound by/i },
     { key: "criminal_conviction", pattern: /convicted|conviction|felony|misdemeanor|criminal/i },
     { key: "background_check_consent", pattern: /background (check|screen|investigation)|drug (test|screen)/i },
-    { key: "privacy_consent", pattern: /privacy (policy|notice|statement)|data (processing|privacy)|consent to (the )?(processing|collection)|gdpr|(store|process|retain)( and process)? my (personal )?(data|information)/i },
+    { key: "privacy_consent", pattern: /privacy (policy|notice|statement)|data (processing|privacy)|consent to (the )?(processing|collection|terms)|terms and conditions|i have read and (agree|consent)|gdpr|(store|process|retain)( and process)? my (personal )?(data|information)/i },
     { key: "date_of_birth", pattern: /date of birth|birth ?date|\bdob\b/i },
     { key: "english", pattern: /english/i },
     { key: "languages", pattern: /languages? (do )?you (speak|know)|spoken languages?|what languages|language proficiency|languages spoken/i },

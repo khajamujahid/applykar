@@ -42,6 +42,7 @@ async function workdayFields(page: Page): Promise<WorkdayField[]> {
 
 function workdayValue(field: WorkdayField, request: ApplyRequest): string | null {
   const id = field.automationId.replace("formField-", "");
+  if (/extension/i.test(id) || /extension/i.test(field.label)) return null;
   const answers = request.answers;
   const name = (savedValue(answers, "legal_name") || request.applicant?.name || "").trim().split(/\s+/);
   switch (id) {
@@ -76,19 +77,53 @@ function workdayValue(field: WorkdayField, request: ApplyRequest): string | null
       return savedValue(answers, "state_region");
     case "postalCode":
       return savedValue(answers, "postal_code");
+    case "phoneExtension":
+    case "phoneNumber--extension":
+      return null;
     case "source":
+    case "howDidYouHearAboutUs":
+    case "referral":
+    case "socialNetwork":
       return savedValue(answers, "referral_source");
     case "candidateIsPreviousWorker":
       return savedValue(answers, "previous_worker");
     default: {
-      const plan = planForm([{ id, label: field.label, required: field.required, kind: "text", options: [] }], answers, request.applicant);
-      return plan.answers[0]?.value ?? null;
+      const planned = planForm([{ id, label: field.label, required: field.required, kind: "text", options: [] }], answers, request.applicant);
+      if (planned.answers[0]?.value) return planned.answers[0].value;
+      if (/hear about|referral|^source$/i.test(field.label)) return savedValue(answers, "referral_source");
+      if (/please check one of the boxes|self-identif/i.test(field.label)) return savedValue(answers, "eeo_disability") ?? "Prefer not to say";
+      if (/^date$/i.test(field.label) && !/birth|dob|of birth/i.test(field.label)) {
+        const now = new Date();
+        const mm = String(now.getMonth() + 1).padStart(2, "0");
+        const dd = String(now.getDate()).padStart(2, "0");
+        return `${mm}/${dd}/${now.getFullYear()}`;
+      }
+      return null;
     }
   }
 }
 
 async function fillWorkdayField(page: Page, field: WorkdayField, value: string): Promise<boolean> {
   const c = field.container;
+  const boxes = c.locator("input[type='checkbox']");
+  const boxCount = await boxes.count();
+  if (boxCount > 1) {
+    const labels = (await c.locator("label").allInnerTexts().catch(() => [] as string[])).map((t) => t.trim()).filter(Boolean);
+    const pick = matchOption(value, labels);
+    if (!pick) return false;
+    const option = c.locator("label").filter({ hasText: pick }).first();
+    if ((await option.count()) === 0) return false;
+    await option.click({ force: true });
+    return true;
+  }
+  if (boxCount === 1 && /^(yes|y|true|i agree|agree|accept|acknowledge|consent)/i.test(value.trim())) {
+    const checkbox = boxes.first();
+    await checkbox.check({ force: true }).catch(() => undefined);
+    if (!(await checkbox.isChecked().catch(() => false))) {
+      await c.locator("label").first().click({ force: true }).catch(() => undefined);
+    }
+    return await checkbox.isChecked();
+  }
   const radio = c.locator("input[type='radio']");
   if ((await radio.count()) > 0) {
     const labels = (await c.locator("label").allInnerTexts().catch(() => [] as string[])).map((t) => t.trim()).filter(Boolean);
@@ -102,10 +137,16 @@ async function fillWorkdayField(page: Page, field: WorkdayField, value: string):
   const button = c.locator("button[aria-haspopup='listbox']").first();
   if ((await button.count()) > 0) {
     await button.click();
-    await page.locator("[role='option']").first().waitFor({ timeout: 3000 }).catch(() => undefined);
-    const texts = (await page.locator("[role='option']").allInnerTexts().catch(() => [] as string[])).map((t) => t.trim()).filter(Boolean);
-    const pick = matchOption(value, texts) ?? value;
-    const option = page.locator("[role='option']").filter({ hasText: pick }).first();
+    const listId = (await button.getAttribute("aria-controls").catch(() => "")) || "";
+    const optionSel = listId ? `[id="${listId}"] [role='option']` : "[role='listbox']:visible [role='option'], [role='option']:visible";
+    const options = page.locator(optionSel);
+    await options.first().waitFor({ timeout: 3000 }).catch(() => undefined);
+    const texts = (await options.allInnerTexts().catch(() => [] as string[])).map((t) => t.trim()).filter((t) => t && !/^select/i.test(t));
+    const synonyms = /company website|corporate website|job board|jobboard|internet|career site/i.test(value)
+      ? ["Corporate Website", "Company Website", "Job Board", "Indeed", "Other Website", "Internet", "Career Site"]
+      : [];
+    const pick = matchOption(value, texts) ?? synonyms.find((s) => texts.some((t) => t.toLowerCase() === s.toLowerCase())) ?? value;
+    const option = options.filter({ hasText: pick }).first();
     if (!(await option.isVisible({ timeout: 3000 }).catch(() => false))) {
       await page.keyboard.press("Escape");
       return false;
@@ -124,8 +165,16 @@ async function fillWorkdayField(page: Page, field: WorkdayField, value: string):
   }
   const input = c.locator("input:not([type='hidden']):not([type='checkbox']), textarea").first();
   if ((await input.count()) === 0) return false;
-  await input.fill(value);
-  return (await input.inputValue().catch(() => "")) === value;
+  await input.click({ force: true }).catch(() => undefined);
+  await input.press("Control+A").catch(() => undefined);
+  await input.press("Backspace").catch(() => undefined);
+  if (/^\d{2}\/\d{2}\/\d{4}$/.test(value)) {
+    await input.type(value, { delay: 60 }).catch(() => undefined);
+  } else {
+    await input.fill(value).catch(() => undefined);
+  }
+  const again = await input.inputValue().catch(() => "");
+  return again === value || Boolean(value && again.replace(/\D/g, "") === value.replace(/\D/g, ""));
 }
 
 async function fieldHasValue(field: WorkdayField): Promise<boolean> {
@@ -147,8 +196,11 @@ async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<strin
     if (value && (await fillWorkdayField(page, field, value).catch(() => false))) continue;
     if (field.required) missing.push(field.label || field.automationId);
   }
-  const file = page.locator("input[type='file'][data-automation-id='file-upload-input-ref']").first();
-  if ((await file.count()) > 0 && request.resumeFilePath) await file.setInputFiles(request.resumeFilePath).catch(() => undefined);
+  const file = page.locator("input[type='file']").first();
+  if ((await file.count()) > 0 && request.resumeFilePath) {
+    await file.setInputFiles(request.resumeFilePath).catch(() => undefined);
+    return missing.filter((label) => !/upload a file|resume|curriculum|\bcv\b/i.test(label));
+  }
   return missing;
 }
 

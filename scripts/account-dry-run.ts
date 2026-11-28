@@ -36,7 +36,7 @@ async function main() {
   const answers = defaultAnswers().map((row) => {
     if (row.key === "email") return { ...row, answer: email };
     if (row.key === "phone") return { ...row, answer: "2025550100" };
-    if (row.key === "full_name") return { ...row, answer: "Applykar Tester" };
+    if (row.key === "full_name" || row.key === "legal_name" || row.key === "preferred_name") return { ...row, answer: "Applykar Tester" };
     if (row.key === "address" || row.key === "address_line1" || row.key === "street") return { ...row, answer: row.answer.trim() || "100 Test Street" };
     if (row.key === "zip" || row.key === "postal_code" || row.key === "zip_code") return { ...row, answer: row.answer.trim() || "06037" };
     return row;
@@ -50,6 +50,10 @@ async function main() {
   process.env.APPLYKAR_MAIL_DIR ??= "/tmp/applykar-mail";
   await mkdir(process.env.APPLYKAR_MAIL_DIR, { recursive: true });
   await mkdir(path.dirname(out), { recursive: true });
+  const resumeDir = path.join("/tmp/applykar-mail", "resume");
+  await mkdir(resumeDir, { recursive: true });
+  const resumeFilePath = path.join(resumeDir, "applykar-tester.pdf");
+  await writeFile(resumeFilePath, "Applykar Tester\nSoftware engineer.\nThis is a test application and will not be submitted.\n");
 
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 1600 } });
@@ -59,7 +63,8 @@ async function main() {
     employer,
     answers,
     resumeText: "Applykar Tester\nSoftware engineer. This is a test application and will not be submitted.",
-    resumeFilename: "applykar-tester.txt",
+    resumeFilename: "applykar-tester.pdf",
+    resumeFilePath,
     applicant: { name: "Applykar Tester", email },
     submit: false,
     verification: fileMailWaiter(),
