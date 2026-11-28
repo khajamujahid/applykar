@@ -140,7 +140,9 @@ async function main() {
   };
   console.log(JSON.stringify(report, null, 2));
   await writeFile(out.replace(/\.png$/i, ".json"), JSON.stringify(report, null, 2));
-  await Promise.race([browser.close(), new Promise((resolve) => setTimeout(resolve, 5_000))]);
+  void browser.close().catch(() => undefined);
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  process.exit(0);
 }
 
 

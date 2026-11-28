@@ -206,9 +206,11 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
           break;
         }
       }
+      await snap();
       continue;
     }
     await fillControl(page, answer.id, answer.value);
+    await snap();
   }
   // Second pass: anything a late re-render cleared gets typed again.
   await page.waitForTimeout(1_000).catch(() => undefined);
