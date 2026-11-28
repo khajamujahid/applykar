@@ -37,6 +37,32 @@ export type ApplyResult = {
   error?: string;
 };
 
+
+/** True when a visible CAPTCHA / bot-check puzzle is on the page. Invisible badges are ignored. */
+export async function hasVerificationChallenge(page: Page): Promise<boolean> {
+  for (const frame of page.frames()) {
+    const body = frame.locator("body");
+    const text = await body.innerText().catch(() => "");
+    if (!/click the \w+ matching|please complete the security check|verify you are (a )?human|i am not a robot/i.test(text)) continue;
+    if (await body.isVisible().catch(() => false)) return true;
+  }
+  const iframes = page.locator("iframe[src*='hcaptcha'], iframe[src*='recaptcha'], iframe[src*='turnstile'], iframe[src*='challenges.cloudflare']");
+  const count = await iframes.count();
+  for (let i = 0; i < count; i += 1) {
+    const node = iframes.nth(i);
+    const visible = await node.isVisible().catch(() => false);
+    const box = await node.boundingBox().catch(() => null);
+    if (!visible || !box || box.height < 80 || box.width < 80) continue;
+    const src = (await node.getAttribute("src").catch(() => "")) || "";
+    if (/checkbox-invisible/i.test(src)) continue;
+    if (/bframe|frame=challenge|anchor|frame=checkbox/i.test(src) || box.height >= 150) return true;
+  }
+  const widgets = page.locator(".h-captcha, .g-recaptcha:not([data-size='invisible']), .cf-turnstile");
+  if ((await widgets.count()) === 0) return false;
+  const box = await widgets.first().boundingBox().catch(() => null);
+  return !!box && box.height >= 80 && box.width >= 80 && (await widgets.first().isVisible().catch(() => false));
+}
+
 const readInPage = new Function(readFileSync(fileURLToPath(new URL("./read-questions.js", import.meta.url)), "utf8")) as () => FormQuestion[];
 
 export async function readQuestions(page: Page, _source: ApplySource): Promise<FormQuestion[]> {
@@ -192,7 +218,6 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
       /* the site may have closed the tab */
     }
   };
-  const challenge = page.locator(".h-captcha, .g-recaptcha:not([data-size='invisible']), .cf-turnstile");
   if (!plan.ready || !request.submit) {
     await shoot();
     const note = !plan.ready
@@ -200,11 +225,7 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
       : "Form filled from saved answers. Submit is off.";
     return { status: plan.ready ? "ready" : "skipped", missing: plan.missing, proofNote: note, screenshotPath, answers: filled };
   }
-  const challengeFrame = page.frames().some((frame) => {
-    const url = frame.url();
-    return /hcaptcha|challenges\.cloudflare|recaptcha/i.test(url) && !/size=invisible/i.test(url) && /anchor|bframe|checkbox/i.test(url);
-  });
-  if ((await challenge.count()) > 0 || challengeFrame) {
+  if (await hasVerificationChallenge(page)) {
     await shoot();
     return {
       status: "skipped",

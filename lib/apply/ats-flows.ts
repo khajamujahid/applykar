@@ -4,7 +4,7 @@ import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { planForm, savedValue, type FormQuestion } from "@/lib/apply/plan";
 import { matchOption } from "@/lib/profile/answer-catalog";
-import type { ApplyRequest, ApplyResult } from "@/lib/apply/browser";
+import { hasVerificationChallenge, type ApplyRequest, type ApplyResult } from "@/lib/apply/browser";
 
 async function shot(page: Page, source: string): Promise<string> {
   const dir = path.join(os.tmpdir(), "applykar", "proofs");
@@ -339,8 +339,25 @@ export async function applyIcims(page: Page, request: ApplyRequest): Promise<App
       return { status: "skipped", missing: ["Privacy policy consent (saved answer privacy_consent)"], proofNote: null, screenshotPath: await shot(page, "icims") };
     }
     if (consentRequired) await consent.check({ force: true });
-    await frame.locator("button[type='submit'], input[type='submit'], #enterEmailSubmitButton").first().click();
-    await page.waitForTimeout(4000);
+    const next = frame
+      .getByRole("button", { name: /^(next|continue|submit|sign in|create account)$/i })
+      .or(frame.locator("#enterEmailSubmitButton, button[type='submit'], input[type='submit']"))
+      .first();
+    if ((await next.count()) === 0) {
+      return { status: "failed", missing: [], proofNote: null, screenshotPath: await shot(page, "icims"), error: "iCIMS login Next button was not found." };
+    }
+    await next.click({ force: true });
+    await page.waitForTimeout(5000);
+    if (await hasVerificationChallenge(page)) {
+      return { status: "skipped", missing: [], proofNote: null, screenshotPath: await shot(page, "icims"), error: "The page has a verification challenge. Applykar will not bypass it." };
+    }
+    // Wait for the next login/profile step so we don't treat the email wall as a finished form.
+    frame = await icimsFrame(page);
+    await frame
+      .locator("input[type='password'], input[name*='code' i], input[autocomplete='one-time-code'], input[name*='first' i], input[name*='Last' i], #firstName, #lastname")
+      .first()
+      .waitFor({ timeout: 20_000 })
+      .catch(() => undefined);
     frame = await icimsFrame(page);
     const code = frame.locator("input[name*='code' i], input[autocomplete='one-time-code']").first();
     if (await code.isVisible().catch(() => false)) {
@@ -386,8 +403,40 @@ export async function applyIcims(page: Page, request: ApplyRequest): Promise<App
       if (tag === "select") await control.selectOption({ label: answer.value }).catch(() => undefined);
       else if (tag) await control.fill(answer.value).catch(() => undefined);
     }
-    const submitButton = frame.locator("input[type='submit'], button[type='submit']").last();
-    if (!plan.ready || !request.submit || (await submitButton.count()) === 0) {
+    if (await hasVerificationChallenge(page)) {
+      return { status: "skipped", missing: [], proofNote: null, screenshotPath: await shot(page, "icims"), error: "The page has a verification challenge. Applykar will not bypass it." };
+    }
+    const stillOnEmailWall = await frame.locator("input[type='email']").first().isVisible().catch(() => false)
+      && (await frame.getByRole("button", { name: /^(next|continue)$/i }).count()) > 0
+      && questions.length <= 2;
+    if (stillOnEmailWall) {
+      await frame.getByRole("button", { name: /^(next|continue)$/i }).first().click({ force: true }).catch(() => undefined);
+      await page.waitForTimeout(4000);
+      if (await hasVerificationChallenge(page)) {
+        return { status: "skipped", missing: [], proofNote: null, screenshotPath: await shot(page, "icims"), error: "The page has a verification challenge. Applykar will not bypass it." };
+      }
+      continue;
+    }
+    const submitButton = frame.locator("input[type='submit'], button[type='submit'], button").filter({ hasText: /next|continue|submit|save/i }).last();
+    const label = ((await submitButton.innerText().catch(() => "")) || (await submitButton.getAttribute("value").catch(() => "")) || "").trim();
+    const isSubmit = /submit|apply now|send application/i.test(label) && !/next|continue|save/i.test(label);
+    if (!plan.ready) {
+      return {
+        status: "skipped",
+        missing: plan.missing,
+        proofNote: `Unanswered: ${plan.missing.join("; ")}`,
+        screenshotPath: await shot(page, "icims"),
+      };
+    }
+    if (isSubmit && !request.submit) {
+      return {
+        status: "ready",
+        missing: [],
+        proofNote: "iCIMS form filled. Stopped before submit.",
+        screenshotPath: await shot(page, "icims"),
+      };
+    }
+    if ((await submitButton.count()) === 0) {
       return {
         status: plan.ready ? "ready" : "skipped",
         missing: plan.missing,
@@ -395,7 +444,7 @@ export async function applyIcims(page: Page, request: ApplyRequest): Promise<App
         screenshotPath: await shot(page, "icims"),
       };
     }
-    await submitButton.click();
+    await submitButton.click({ force: true });
     await page.waitForTimeout(4000);
     const body = await page.locator("body").innerText();
     if (/thank you for applying|application (?:has been )?(?:submitted|received)|successfully applied/i.test(body)) {
