@@ -16,10 +16,23 @@ async function shot(page: Page, source: string): Promise<string> {
 
 const clean = (text: string) => text.replace(/[*✱]/g, "").replace(/\s+/g, " ").trim();
 
-/* ----------------------------------------------------------------------------------------------
- * Workday (myworkdayjobs.com). Flow: posting → Apply → Apply Manually → (account) → steps → Review.
- * Never guesses: any required field without a saved answer is reported and the flow stops.
- * -------------------------------------------------------------------------------------------- */
+async function workdayAuthFields(page: Page, email: string, password: string) {
+  const dialog = page.getByRole("dialog").or(page.locator("[aria-modal='true']")).first();
+  const scope = (await dialog.isVisible().catch(() => false)) ? dialog : page;
+  await scope.locator("[data-automation-id='email']").first().fill(email);
+  await scope.locator("[data-automation-id='password']").first().fill(password);
+  const verify = scope.locator("[data-automation-id='verifyPassword']").first();
+  if (await verify.isVisible().catch(() => false)) await verify.fill(password);
+  const consent = scope.locator("[data-automation-id='createAccountCheckbox']").first();
+  if (await consent.isVisible().catch(() => false)) await consent.check({ force: true });
+  const submit = scope
+    .getByRole("button", { name: /^(sign in|create account)$/i })
+    .or(scope.locator("[data-automation-id='createAccountSubmitButton'], [data-automation-id='signInSubmitButton'], button[type='submit']"))
+    .first();
+  await submit.click({ force: true });
+  await page.locator("[data-automation-id='pageFooterNextButton'], [data-automation-id='bottom-navigation-next-button']").first().waitFor({ timeout: 12_000 }).catch(() => undefined);
+  await page.waitForTimeout(1500);
+}
 
 type WorkdayField = { container: Locator; automationId: string; label: string; required: boolean };
 
@@ -270,6 +283,9 @@ async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<strin
   const file = page.locator("input[type='file']").first();
   if ((await file.count()) > 0 && request.resumeFilePath) {
     await file.setInputFiles(request.resumeFilePath).catch(() => undefined);
+    // Give Workday a moment to accept a real PDF and show it on the step / later Review.
+    await page.waitForTimeout(2000);
+    await page.getByText(/applykar-tester|resume uploaded|file uploaded|curriculum/i).first().waitFor({ timeout: 8_000 }).catch(() => undefined);
     return missing.filter((label) => !/upload a file|resume|curriculum|\bcv\b/i.test(label));
   }
   return missing;
@@ -317,32 +333,25 @@ export async function applyWorkday(page: Page, request: ApplyRequest): Promise<A
       await withEmail.click();
       await page.waitForTimeout(2000);
     }
-    const link = page.locator("[data-automation-id='createAccountLink']").first();
-    if (await link.isVisible().catch(() => false)) await link.click();
-    await page.locator("[data-automation-id='email']").first().fill(request.applicant?.email ?? "");
-    await page.locator("[data-automation-id='password']").first().fill(password);
-    const verify = page.locator("[data-automation-id='verifyPassword']").first();
-    if (await verify.isVisible().catch(() => false)) await verify.fill(password);
-    const consent = page.locator("[data-automation-id='createAccountCheckbox']").first();
-    if (await consent.isVisible().catch(() => false)) await consent.check({ force: true });
-    const accountSubmit = page.locator("[data-automation-id='createAccountSubmitButton'], [data-automation-id='signInSubmitButton'], [data-automation-id='signInContent'] button[type='submit'], [data-automation-id='signInFormo'] button[type='submit']").first();
-    await accountSubmit.click({ force: true });
-    await page.waitForTimeout(5000);
+    const creating = await page.locator("[data-automation-id='verifyPassword']").first().isVisible().catch(() => false);
+    if (creating) {
+      const link = page.locator("[data-automation-id='createAccountLink']").first();
+      if (await link.isVisible().catch(() => false)) await link.click();
+    }
+    await workdayAuthFields(page, request.applicant?.email ?? "", password);
     const accountErrors = ((await page.locator("[data-automation-id='errorMessage'], [data-automation-id='errorBanner'], [data-automation-id='errorList']").allInnerTexts().catch(() => [])) as string[]).join(" ");
     const stillOnAccount = await page.locator("[data-automation-id='password']").first().isVisible().catch(() => false)
       && !(await page.locator("[data-automation-id='pageFooterNextButton'], [data-automation-id='bottom-navigation-next-button']").first().isVisible().catch(() => false));
-    // Do not match the helper text "Already have an account? Sign In" on the create-account page.
     if (stillOnAccount || /email address is already|already (?:registered|exists|in use)|an account already exists/i.test(accountErrors)) {
-      const signIn = page.locator("[data-automation-id='signInLink']").or(page.getByRole("link", { name: /^sign in$/i })).first();
-      if (await signIn.isVisible().catch(() => false)) {
-        await signIn.click();
-        await page.waitForTimeout(2000);
+      const dialog = page.getByRole("dialog").or(page.locator("[aria-modal='true']")).first();
+      if (!(await dialog.isVisible().catch(() => false))) {
+        const signIn = page.locator("a[data-automation-id='signInLink']").or(page.getByRole("link", { name: /^sign in$/i })).first();
+        if ((await page.locator("[data-automation-id='password']").count()) === 0 && (await signIn.isVisible().catch(() => false))) {
+          await signIn.click({ force: true });
+          await page.waitForTimeout(2000);
+        }
       }
-      await page.locator("[data-automation-id='email']").first().fill(request.applicant?.email ?? "");
-      await page.locator("[data-automation-id='password']").first().fill(password);
-      const signInSubmit = page.locator("[data-automation-id='signInSubmitButton'], [data-automation-id='signInContent'] button[type='submit'], [data-automation-id='signInFormo'] button[type='submit']").first();
-      await signInSubmit.click({ force: true });
-      await page.waitForTimeout(5000);
+      await workdayAuthFields(page, request.applicant?.email ?? "", password);
     }
     if (/verify your (?:email|account)|verification email/i.test(await page.locator("body").innerText())) {
       const verifyUrl = request.verification ? await request.verification.getLink(request.employer) : null;

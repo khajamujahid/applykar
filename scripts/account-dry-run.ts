@@ -22,6 +22,50 @@ async function secret(file: string, env: string): Promise<string> {
   return (await readFile(file, "utf8")).trim();
 }
 
+
+/** A real one-page PDF so Workday and other boards accept the test resume. */
+function testResumePdf(): Buffer {
+  const lines = [
+    "Applykar Tester",
+    "Software Engineer",
+    "100 Test Street, Berlin, CT 06037  |  202-555-0100",
+    "This is a test resume and will not be submitted.",
+    "",
+    "EXPERIENCE",
+    "Software Engineer, Applykar Test Co., 2020 to 2026",
+    "Built and tested job-application flows for career sites.",
+    "",
+    "EDUCATION",
+    "B.S. Computer Science, Test University, 2020",
+  ];
+  const escape = (s: string) => s.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+  const cmds = ["BT", `/F1 16 Tf 72 720 Td (${escape(lines[0]!)}) Tj`, "/F1 11 Tf"];
+  for (const line of lines.slice(1)) cmds.push(`0 -16 Td (${escape(line)}) Tj`);
+  cmds.push("ET");
+  const stream = Buffer.from(`${cmds.join("\n")}\n`, "latin1");
+  const objects = [
+    Buffer.from("<< /Type /Catalog /Pages 2 0 R >>"),
+    Buffer.from("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+    Buffer.from("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"),
+    Buffer.concat([Buffer.from(`<< /Length ${stream.length} >>\nstream\n`), stream, Buffer.from("\nendstream")]),
+    Buffer.from("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+  ];
+  const chunks: Buffer[] = [Buffer.from("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")];
+  const offsets = [0];
+  for (let i = 0; i < objects.length; i += 1) {
+    offsets.push(chunks.reduce((n, c) => n + c.length, 0));
+    chunks.push(Buffer.from(`${i + 1} 0 obj\n`), objects[i]!, Buffer.from("\nendobj\n"));
+  }
+  const xref = chunks.reduce((n, c) => n + c.length, 0);
+  const xrefLines = ["xref", `0 ${objects.length + 1}`, "0000000000 65535 f "];
+  for (const offset of offsets.slice(1)) xrefLines.push(`${String(offset).padStart(10, "0")} 00000 n `);
+  chunks.push(
+    Buffer.from(`${xrefLines.join("\n")}\n`),
+    Buffer.from(`trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`),
+  );
+  return Buffer.concat(chunks);
+}
+
 async function main() {
   const url = arg("url");
   const source = (arg("source") || sourceFromUrl(url) || "") as ApplySource;
@@ -53,7 +97,7 @@ async function main() {
   const resumeDir = path.join("/tmp/applykar-mail", "resume");
   await mkdir(resumeDir, { recursive: true });
   const resumeFilePath = path.join(resumeDir, "applykar-tester.pdf");
-  await writeFile(resumeFilePath, "Applykar Tester\nSoftware engineer.\nThis is a test application and will not be submitted.\n");
+  await writeFile(resumeFilePath, testResumePdf());
 
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 1600 } });
