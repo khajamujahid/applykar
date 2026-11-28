@@ -77,6 +77,8 @@ describe("answer catalog", () => {
     expect(matchOption("No. I do not need sponsorship now or in the future.", ["Yes", "No"])).toBe("No");
     expect(matchOption("Company website / Job board", ["LinkedIn", "Job Board", "Referral"])).toBe("Job Board");
     expect(matchOption("United States", ["Canada", "United States of America"])).toBe("United States of America");
+    expect(matchOption("Prefer not to say", ["Select One", "(I don’t wish to declare)", "Female", "Male"])).toBe("(I don’t wish to declare)");
+
   });
   it("fills yes/no selects from the defaults and flags blank phone", () => {
     const plan = planForm(

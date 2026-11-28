@@ -45,6 +45,9 @@ function workdayValue(field: WorkdayField, request: ApplyRequest): string | null
   if (/extension/i.test(id) || /extension/i.test(field.label)) return null;
   const answers = request.answers;
   const name = (savedValue(answers, "legal_name") || request.applicant?.name || "").trim().split(/\s+/);
+  if (/^legalName$|^name$/i.test(id)) return null; // child first/last fields own these inputs
+  if (/firstName/i.test(id) && !/preferred|middle|last/i.test(id)) return name[0] || null;
+  if (/lastName/i.test(id) && !/preferred|first/i.test(id)) return name.length > 1 ? name.slice(1).join(" ") : null;
   switch (id) {
     case "legalName--firstName":
       return name[0] || null;
@@ -88,11 +91,31 @@ function workdayValue(field: WorkdayField, request: ApplyRequest): string | null
     case "candidateIsPreviousWorker":
       return savedValue(answers, "previous_worker");
     default: {
+      if (/\bgender\b|\bsex\b/i.test(field.label)) return savedValue(answers, "eeo_gender") ?? "Prefer not to say";
+      if (/\brace\b|ethnic/i.test(field.label)) return savedValue(answers, "eeo_race") ?? "Prefer not to say";
+      if (/veteran|military/i.test(field.label)) return savedValue(answers, "eeo_veteran") ?? "Prefer not to say";
+      if (/disabilit/i.test(field.label)) return savedValue(answers, "eeo_disability") ?? "Prefer not to say";
       const planned = planForm([{ id, label: field.label, required: field.required, kind: "text", options: [] }], answers, request.applicant);
-      if (planned.answers[0]?.value) return planned.answers[0].value;
+      if (/salary|compensation|desired pay|expected pay/i.test(field.label) && !/hour|hourly|per hour/i.test(field.label)) {
+        const raw = planned.answers[0]?.value ?? savedValue(answers, "salary_expectation") ?? "";
+        const match = raw.match(/\$?\s*(\d{2,3}(?:,\d{3})+|\d{4,6})/);
+        if (match) return match[1].replace(/,/g, "");
+      }
+      if (planned.answers[0]?.value) {
+        const value = planned.answers[0].value;
+        if (/salary|compensation|desired pay|expected pay/i.test(field.label) && !/hour|hourly|per hour/i.test(field.label)) {
+          const match = value.match(/\$?\s*(\d{2,3}(?:,\d{3})+|\d{4,6})/);
+          if (match) return match[1].replace(/,/g, "");
+        }
+        if (!/birth|dob|of birth/i.test(field.label) && /date/i.test(field.label) && /start|available|begin|signature|signed|today/i.test(field.label) && !/^\d{2}\/\d{2}\/\d{4}$/.test(value)) {
+          const now = new Date();
+          return `${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}/${now.getFullYear()}`;
+        }
+        return value;
+      }
       if (/hear about|referral|^source$/i.test(field.label)) return savedValue(answers, "referral_source");
       if (/please check one of the boxes|self-identif/i.test(field.label)) return savedValue(answers, "eeo_disability") ?? "Prefer not to say";
-      if (/^date$/i.test(field.label) && !/birth|dob|of birth/i.test(field.label)) {
+      if (!/birth|dob|of birth/i.test(field.label) && (/^(date|today'?s date|signature date|date signed)$/i.test(field.label) || /earliest date you can start|date you can start|available (start )?date|start date/i.test(field.label))) {
         const now = new Date();
         const mm = String(now.getMonth() + 1).padStart(2, "0");
         const dd = String(now.getDate()).padStart(2, "0");
@@ -134,6 +157,15 @@ async function fillWorkdayField(page: Page, field: WorkdayField, value: string):
     await option.click({ force: true });
     return true;
   }
+  const select = c.locator("select").first();
+  if ((await select.count()) > 0) {
+    const options = (await select.locator("option").allInnerTexts().catch(() => [] as string[])).map((t) => t.trim()).filter((t) => t && !/^select/i.test(t));
+    const pick = matchOption(value, options);
+    if (!pick) return false;
+    await select.selectOption({ label: pick }).catch(() => undefined);
+    const shown = ((await select.inputValue().catch(() => "")) || (await select.locator("option:checked").innerText().catch(() => "")) || "").trim();
+    return shown.length > 0 && !/select one|^select$/i.test(shown);
+  }
   const button = c.locator("button[aria-haspopup='listbox']").first();
   if ((await button.count()) > 0) {
     await button.click();
@@ -152,7 +184,9 @@ async function fillWorkdayField(page: Page, field: WorkdayField, value: string):
       return false;
     }
     await option.click();
-    return true;
+    await page.waitForTimeout(300);
+    const shown = ((await button.innerText().catch(() => "")) || "").trim();
+    return shown.length > 0 && !/select one|^select$/i.test(shown) && (shown.toLowerCase().includes(String(pick).toLowerCase()) || Boolean(matchOption(String(pick), [shown])));
   }
   const multi = c.locator("[data-automation-id='multiselectInputContainer'] input, input[data-uxi-widget-type='selectinput']").first();
   if ((await multi.count()) > 0) {
@@ -163,13 +197,29 @@ async function fillWorkdayField(page: Page, field: WorkdayField, value: string):
     await option.click();
     return true;
   }
-  const input = c.locator("input:not([type='hidden']):not([type='checkbox']), textarea").first();
+  const input = c.locator("input:not([type='hidden']):not([type='checkbox']):not([type='radio']), textarea").first();
   if ((await input.count()) === 0) return false;
   await input.click({ force: true }).catch(() => undefined);
   await input.press("Control+A").catch(() => undefined);
   await input.press("Backspace").catch(() => undefined);
   if (/^\d{2}\/\d{2}\/\d{4}$/.test(value)) {
-    await input.type(value, { delay: 60 }).catch(() => undefined);
+    // Type digits only. Workday's date mask inserts slashes; typing them too produced years like 3826.
+    await input.type(value.replace(/\D/g, ""), { delay: 80 }).catch(() => undefined);
+    await input.evaluate((el: HTMLInputElement) => el.blur()).catch(() => undefined);
+    await page.waitForTimeout(300);
+    const shown = ((await input.inputValue().catch(() => "")) || "").replace(/\D/g, "");
+    if (shown === value.replace(/\D/g, "")) return true;
+    const calendar = c.locator("button[aria-label*='calendar' i], button[aria-label*='date' i], [data-automation-id*='datePicker'] button, button").last();
+    if ((await calendar.count()) > 0) {
+      await calendar.click({ force: true }).catch(() => undefined);
+      const today = page.getByRole("button", { name: /^today$/i }).or(page.locator("[data-automation-id*='today' i], [aria-current='date']")).first();
+      if (await today.isVisible({ timeout: 2000 }).catch(() => false)) {
+        await today.click({ force: true }).catch(() => undefined);
+        await page.waitForTimeout(300);
+      } else {
+        await page.keyboard.press("Escape").catch(() => undefined);
+      }
+    }
   } else {
     await input.fill(value).catch(() => undefined);
   }
@@ -179,21 +229,42 @@ async function fillWorkdayField(page: Page, field: WorkdayField, value: string):
 
 async function fieldHasValue(field: WorkdayField): Promise<boolean> {
   const c = field.container;
+  if ((await c.locator("input[type='checkbox']").count()) > 0) return (await c.locator("input[type='checkbox']:checked").count()) > 0;
   if ((await c.locator("input[type='radio']").count()) > 0) return (await c.locator("input[type='radio']:checked").count()) > 0;
   if ((await c.locator("[data-automation-id='selectedItem']").count()) > 0) return true;
   const button = c.locator("button[aria-haspopup='listbox']").first();
-  if ((await button.count()) > 0) return !/select one/i.test((await button.innerText().catch(() => "")) || "Select One");
+  if ((await button.count()) > 0) {
+    const text = ((await button.innerText().catch(() => "")) || "").trim();
+    return text.length > 0 && !/select one|^select$/i.test(text);
+  }
   const input = c.locator("input:not([type='hidden']):not([type='checkbox']), textarea").first();
   if ((await input.count()) > 0) return ((await input.inputValue().catch(() => "")) || "").trim().length > 0;
   return false;
 }
 
 async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<string[]> {
+  const fields = await workdayFields(page);
+  const isSelect = (field: WorkdayField) => /country|countryRegion|source|howDidYouHear|phoneType|countryPhoneCode|suffix/i.test(field.automationId);
+  fields.sort((a, b) => Number(isSelect(b)) - Number(isSelect(a)));
+  const apply = async (field: WorkdayField): Promise<boolean> => {
+    const value = workdayValue(field, request);
+    if (value) return fillWorkdayField(page, field, value).catch(() => false);
+    return fieldHasValue(field);
+  };
+  for (const field of fields) await apply(field);
+  // Country/state changes re-render address fields; refill anything that did not stick.
+  await page.waitForTimeout(800);
   const missing: string[] = [];
   for (const field of await workdayFields(page)) {
-    if (await fieldHasValue(field)) continue;
     const value = workdayValue(field, request);
-    if (value && (await fillWorkdayField(page, field, value).catch(() => false))) continue;
+    if (value) {
+      if (await fillWorkdayField(page, field, value).catch(() => false)) continue;
+      const shown = ((await field.container.locator("button[aria-haspopup='listbox']").first().innerText().catch(() => "")) || (await field.container.locator("input:not([type='hidden']):not([type='checkbox']), textarea").first().inputValue().catch(() => "")) || "").trim();
+      if (shown && (shown.toLowerCase() === value.toLowerCase() || shown.replace(/\D/g, "") === value.replace(/\D/g, "") || Boolean(matchOption(value, [shown])))) continue;
+      if (field.required) missing.push(field.label || field.automationId);
+      continue;
+    }
+    if (await fieldHasValue(field)) continue;
     if (field.required) missing.push(field.label || field.automationId);
   }
   const file = page.locator("input[type='file']").first();
@@ -254,8 +325,25 @@ export async function applyWorkday(page: Page, request: ApplyRequest): Promise<A
     if (await verify.isVisible().catch(() => false)) await verify.fill(password);
     const consent = page.locator("[data-automation-id='createAccountCheckbox']").first();
     if (await consent.isVisible().catch(() => false)) await consent.check({ force: true });
-    await page.locator("[data-automation-id='createAccountSubmitButton'], [data-automation-id='signInSubmitButton']").first().click({ force: true });
+    const accountSubmit = page.locator("[data-automation-id='createAccountSubmitButton'], [data-automation-id='signInSubmitButton'], [data-automation-id='signInContent'] button[type='submit'], [data-automation-id='signInFormo'] button[type='submit']").first();
+    await accountSubmit.click({ force: true });
     await page.waitForTimeout(5000);
+    const accountErrors = ((await page.locator("[data-automation-id='errorMessage'], [data-automation-id='errorBanner'], [data-automation-id='errorList']").allInnerTexts().catch(() => [])) as string[]).join(" ");
+    const stillOnAccount = await page.locator("[data-automation-id='password']").first().isVisible().catch(() => false)
+      && !(await page.locator("[data-automation-id='pageFooterNextButton'], [data-automation-id='bottom-navigation-next-button']").first().isVisible().catch(() => false));
+    // Do not match the helper text "Already have an account? Sign In" on the create-account page.
+    if (stillOnAccount || /email address is already|already (?:registered|exists|in use)|an account already exists/i.test(accountErrors)) {
+      const signIn = page.locator("[data-automation-id='signInLink']").or(page.getByRole("link", { name: /^sign in$/i })).first();
+      if (await signIn.isVisible().catch(() => false)) {
+        await signIn.click();
+        await page.waitForTimeout(2000);
+      }
+      await page.locator("[data-automation-id='email']").first().fill(request.applicant?.email ?? "");
+      await page.locator("[data-automation-id='password']").first().fill(password);
+      const signInSubmit = page.locator("[data-automation-id='signInSubmitButton'], [data-automation-id='signInContent'] button[type='submit'], [data-automation-id='signInFormo'] button[type='submit']").first();
+      await signInSubmit.click({ force: true });
+      await page.waitForTimeout(5000);
+    }
     if (/verify your (?:email|account)|verification email/i.test(await page.locator("body").innerText())) {
       const verifyUrl = request.verification ? await request.verification.getLink(request.employer) : null;
       if (!verifyUrl) {
@@ -280,6 +368,11 @@ export async function applyWorkday(page: Page, request: ApplyRequest): Promise<A
     await page.locator("[data-automation-id^='formField-']").first().waitFor({ timeout: 25_000 }).catch(() => undefined);
     await page.waitForTimeout(1500);
     const missing = await fillWorkdayStep(page, request);
+    for (const field of await workdayFields(page)) {
+      if (field.required && !(await fieldHasValue(field)) && !missing.includes(field.label || field.automationId)) {
+        missing.push(field.label || field.automationId);
+      }
+    }
     const next = page.locator("[data-automation-id='pageFooterNextButton'], [data-automation-id='bottom-navigation-next-button']").first();
     const label = ((await next.innerText().catch(() => "")) || "").trim();
     const isSubmit = /submit/i.test(label) && !/next/i.test(label);
@@ -298,9 +391,15 @@ export async function applyWorkday(page: Page, request: ApplyRequest): Promise<A
     }
     await next.click();
     await page.waitForTimeout(3500);
-    const errors = await page.locator("[data-automation-id='errorMessage'], [data-automation-id='errorBanner']").allInnerTexts().catch(() => []);
+    const errorNodes = page.locator("[data-automation-id='errorMessage'], [data-automation-id='errorBanner'], [data-automation-id='errorList'], [data-automation-id='formError']");
+    let errors = (await errorNodes.allInnerTexts().catch(() => [])).map(clean).filter(Boolean);
+    if (!errors.length && (await page.getByText(/errors found/i).first().isVisible().catch(() => false))) {
+      const items = await page.locator("li, [data-automation-id='errorList'] li").allInnerTexts().catch(() => []);
+      const useful = items.map(clean).filter((t) => /required|invalid|error|must have a value|not a valid/i.test(t));
+      errors = useful.length ? useful : ["Errors Found"];
+    }
     if (errors.length) {
-      return { status: "skipped", missing: errors.map(clean), proofNote: "Workday rejected the step.", screenshotPath: await shot(page, "workday") };
+      return { status: "skipped", missing: errors, proofNote: "Workday rejected the step.", screenshotPath: await shot(page, "workday") };
     }
     if (isSubmit) {
       const body = await page.locator("body").innerText();
