@@ -158,6 +158,36 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     return { status: "failed", missing: [], proofNote: null, screenshotPath: null, error: closed ? "This job posting is closed or was removed by the employer." : "No application form was found." };
   }
   const plan = planForm(questions, request.answers, request.applicant);
+  const shotDir = path.join(os.tmpdir(), "applykar", "proofs");
+  await mkdir(shotDir, { recursive: true });
+  const screenshotPath = path.join(shotDir, `${Date.now()}-${request.source}.png`);
+  // Keep the last good buffer in memory (and on disk) so a late tab close (BambooHR) does not lose the proof.
+  // Prefer a viewport shot: fullPage often hangs or times out on long BambooHR forms.
+  let proof: Buffer | null = null;
+  const snap = async () => {
+    if (page.isClosed()) return;
+    const save = async (buf: Buffer | null | undefined) => {
+      if (!buf?.length) return false;
+      proof = buf;
+      await writeFile(screenshotPath, buf);
+      return true;
+    };
+    try {
+      if (await save(await page.screenshot({ fullPage: false, timeout: 5_000 }))) return;
+    } catch { /* try the next strategy */ }
+    try {
+      if (await save(await page.screenshot({ fullPage: true, timeout: 5_000 }))) return;
+    } catch { /* try the next strategy */ }
+    try {
+      await save(await page.locator("form, body").first().screenshot({ timeout: 3_000 }));
+    } catch {
+      /* the site may have closed the tab */
+    }
+  };
+  await snap();
+  const shoot = async () => {
+    await snap();
+  };
   for (const answer of plan.answers) {
     if (answer.kind === "choice") {
       const inputs = page.locator(answer.id);
@@ -191,6 +221,7 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     const current = await control.inputValue().catch(() => answer.value);
     if (!current.trim()) await fillControl(page, answer.id, answer.value);
   }
+  await snap();
   const filled = plan.answers.map((answer) => ({ question: answer.label, answer: answer.value }));
   if (plan.resume && request.resumeFilePath) {
     const file = page.locator("input[type='file']").first();
@@ -207,34 +238,6 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     const file = page.locator("input[type='file']").first();
     if ((await file.count()) > 0 && resumePath.endsWith(".txt")) await file.setInputFiles(resumePath);
   }
-  const shotDir = path.join(os.tmpdir(), "applykar", "proofs");
-  await mkdir(shotDir, { recursive: true });
-  const screenshotPath = path.join(shotDir, `${Date.now()}-${request.source}.png`);
-  // Keep the last good buffer in memory so a late tab close (BambooHR) does not lose the proof.
-  let proof: Buffer | null = null;
-  const snap = async () => {
-    if (page.isClosed()) return;
-    try {
-      const buf = await page.screenshot({ fullPage: true, timeout: 4_000 });
-      if (buf?.length) proof = buf;
-    } catch {
-      try {
-        const buf = await page.locator("form").first().screenshot({ timeout: 2_000 });
-        if (buf?.length) proof = buf;
-      } catch {
-        /* the site may have closed the tab */
-      }
-    }
-  };
-  await snap();
-  const shoot = async () => {
-    await snap();
-    try {
-      if (proof?.length) await writeFile(screenshotPath, proof);
-    } catch {
-      /* still return the path; the caller may also retry */
-    }
-  };
   if (!plan.ready || !request.submit) {
     await shoot();
     const note = !plan.ready

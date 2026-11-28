@@ -114,11 +114,17 @@ async function main() {
     verification: fileMailWaiter(),
   });
   if (result.status === "applied") throw new Error(`Dry run submitted ${url}`);
-  if (result.screenshotPath && result.screenshotPath !== out) {
-    const { copyFile } = await import("node:fs/promises");
+  const { copyFile, access } = await import("node:fs/promises");
+  const { constants } = await import("node:fs");
+  const exists = async (file: string) => access(file, constants.F_OK).then(() => true).catch(() => false);
+  if (result.screenshotPath && result.screenshotPath !== out && (await exists(result.screenshotPath))) {
     await copyFile(result.screenshotPath, out).catch(() => undefined);
-  } else {
-    await page.screenshot({ path: out, fullPage: true }).catch(() => undefined);
+  }
+  if (!(await exists(out)) && !page.isClosed()) {
+    await page.screenshot({ path: out, fullPage: false, timeout: 5_000 }).catch(() => undefined);
+  }
+  if (!(await exists(out))) {
+    console.error(`Proof image was not saved to ${out}`);
   }
   const report = {
     source,
@@ -134,8 +140,9 @@ async function main() {
   };
   console.log(JSON.stringify(report, null, 2));
   await writeFile(out.replace(/\.png$/i, ".json"), JSON.stringify(report, null, 2));
-  await browser.close();
+  await Promise.race([browser.close(), new Promise((resolve) => setTimeout(resolve, 5_000))]);
 }
+
 
 main().catch((error) => {
   console.error(error instanceof Error ? error.message : error);
