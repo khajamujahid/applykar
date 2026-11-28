@@ -1,4 +1,6 @@
+import { ExternalLink } from "lucide-react";
 import type { ApplicationStatus } from "@/lib/domain";
+import { needsCaptchaLabel } from "@/lib/apply/challenge";
 
 const PALETTE = ["#2f6fd6", "#16a394", "#7c4ddb", "#e0812a", "#d94c6a", "#2b9a5a", "#4a3bd4", "#0f8db3", "#b5532f", "#5a6475"];
 
@@ -67,7 +69,10 @@ const STATUS_STYLE: Record<ApplicationStatus, string> = {
   withdrawn: "bg-[#eef0f6] text-[#6b6a80]",
 };
 
-export function StatusPill({ status, soft = false }: { status: ApplicationStatus; soft?: boolean }) {
+export function StatusPill({ status, soft = false, missing = [] }: { status: ApplicationStatus; soft?: boolean; missing?: string[] }) {
+  if (needsCaptchaLabel(missing)) {
+    return <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[12px] font-medium ${STATUS_STYLE.needs_info}`}>Needs you: captcha</span>;
+  }
   if (soft && status === "applied")
     return (
       <span className="inline-flex items-center gap-1.5 rounded-md bg-[#e8f6ee] px-2 py-0.5 text-[12px] font-medium text-[#1f7a45]">
@@ -76,6 +81,24 @@ export function StatusPill({ status, soft = false }: { status: ApplicationStatus
       </span>
     );
   return <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[12px] font-medium ${STATUS_STYLE[status]}`}>{STATUS_LABEL[status]}</span>;
+}
+
+export function OpenFinishLink({ href, compact = false }: { href: string; compact?: boolean }) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      className={
+        compact
+          ? "inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#2f2496] hover:underline"
+          : "inline-flex h-9 items-center gap-2 rounded-lg bg-[#2f2496] px-3.5 text-[13px] font-medium text-white hover:bg-[#251c78]"
+      }
+    >
+      <ExternalLink className={compact ? "size-3.5" : "size-4"} />
+      Open & finish
+    </a>
+  );
 }
 
 export function timeAgo(iso: string | null | undefined): string {

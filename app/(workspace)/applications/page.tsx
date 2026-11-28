@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { ExternalLink } from "lucide-react";
 import { AppliedRowLink } from "@/components/app/applied-row";
-import { CompanyLogo, StatusPill, timeAgo } from "@/components/app/bits";
+import { CompanyLogo, OpenFinishLink, StatusPill, timeAgo } from "@/components/app/bits";
+import { needsCaptchaLabel } from "@/lib/apply/challenge";
 import { currentProfile } from "@/lib/current";
 import type { ApplicationStatus } from "@/lib/domain";
 import { listApplied } from "@/lib/services/applied";
@@ -86,8 +87,10 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
                   <td className="whitespace-nowrap px-4 py-3 text-[#2b2a3d]">{timeAgo(r.appliedAt ?? r.createdAt)}</td>
                   <td className="whitespace-nowrap px-4 py-3">
                     <span className="inline-flex items-center gap-3">
-                      <StatusPill status={r.status} />
-                      {r.status === "needs_info" && r.missing.length ? (
+                      <StatusPill status={r.status} missing={r.missing} />
+                      {needsCaptchaLabel(r.missing) ? (
+                        <OpenFinishLink href={r.sourceUrl || r.applyUrl} compact />
+                      ) : r.status === "needs_info" && r.missing.length ? (
                         <Link href={`/applications/${r.id}?tab=details`} className="text-[12.5px] font-medium text-[#2f2496] hover:underline">
                           Answer {r.missing.length} question{r.missing.length > 1 ? "s" : ""}
                         </Link>
@@ -104,9 +107,13 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
                     )}
                   </td>
                   <td className="whitespace-nowrap px-4 py-3">
-                    <a href={r.sourceUrl || r.applyUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#2f2496] hover:underline">
-                      <ExternalLink className="size-3.5" /> Original job link
-                    </a>
+                    {needsCaptchaLabel(r.missing) ? (
+                      <OpenFinishLink href={r.sourceUrl || r.applyUrl} compact />
+                    ) : (
+                      <a href={r.sourceUrl || r.applyUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#2f2496] hover:underline">
+                        <ExternalLink className="size-3.5" /> Original job link
+                      </a>
+                    )}
                   </td>
                 </AppliedRowLink>
               ))}

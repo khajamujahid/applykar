@@ -5,6 +5,7 @@ import type { Locator, Page } from "playwright";
 import { planForm, savedValue, type FormQuestion } from "@/lib/apply/plan";
 import { matchOption } from "@/lib/profile/answer-catalog";
 import { hasVerificationChallenge, type ApplyRequest, type ApplyResult } from "@/lib/apply/browser";
+import { challengeResult } from "@/lib/apply/challenge";
 
 async function shot(page: Page, source: string): Promise<string> {
   const dir = path.join(os.tmpdir(), "applykar", "proofs");
@@ -457,7 +458,7 @@ export async function applyIcims(page: Page, request: ApplyRequest): Promise<App
     await next.click({ force: true });
     await page.waitForTimeout(5000);
     if (await hasVerificationChallenge(page)) {
-      return { status: "skipped", missing: [], proofNote: null, screenshotPath: await shot(page, "icims"), error: "The page has a verification challenge. Applykar will not bypass it." };
+      return challengeResult(await shot(page, "icims"));
     }
     // Wait for the next login/profile step so we don't treat the email wall as a finished form.
     frame = await icimsFrame(page);
@@ -512,7 +513,7 @@ export async function applyIcims(page: Page, request: ApplyRequest): Promise<App
       else if (tag) await control.fill(answer.value).catch(() => undefined);
     }
     if (await hasVerificationChallenge(page)) {
-      return { status: "skipped", missing: [], proofNote: null, screenshotPath: await shot(page, "icims"), error: "The page has a verification challenge. Applykar will not bypass it." };
+      return challengeResult(await shot(page, "icims"));
     }
     const stillOnEmailWall = await frame.locator("input[type='email']").first().isVisible().catch(() => false)
       && (await frame.getByRole("button", { name: /^(next|continue)$/i }).count()) > 0
@@ -521,7 +522,7 @@ export async function applyIcims(page: Page, request: ApplyRequest): Promise<App
       await frame.getByRole("button", { name: /^(next|continue)$/i }).first().click({ force: true }).catch(() => undefined);
       await page.waitForTimeout(4000);
       if (await hasVerificationChallenge(page)) {
-        return { status: "skipped", missing: [], proofNote: null, screenshotPath: await shot(page, "icims"), error: "The page has a verification challenge. Applykar will not bypass it." };
+        return challengeResult(await shot(page, "icims"));
       }
       continue;
     }

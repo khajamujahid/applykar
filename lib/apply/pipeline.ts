@@ -13,6 +13,7 @@ import { applications, jobDetails, jobs, companies, ownerSettings, profiles, tai
 import type { ApplicationStatus } from "@/lib/domain";
 import { fetchJobDescription } from "@/lib/jobs/details";
 import { applyTarget } from "@/lib/apply/hosts";
+import { CAPTCHA_MISSING, isHumanChallenge } from "@/lib/apply/challenge";
 import { mailWaiter } from "@/lib/apply/mail-wait";
 import { OWNER_NAME } from "@/lib/profile/defaults";
 import { getAnswers, getProfile, rememberQuestions } from "@/lib/services/profiles";
@@ -220,6 +221,15 @@ export async function processApplication(app: { id: string; profileId: string; j
         missing: [],
       });
       return "ready_for_review";
+    }
+    if (isHumanChallenge(result.error, result.proofNote, result.missing)) {
+      await addEvent(app.id, "needs_info", "Needs you: captcha. Open the job and finish it yourself. Applykar will not bypass it.", {
+        ...common,
+        status: "needs_info",
+        missing: [CAPTCHA_MISSING],
+        proofNote: result.proofNote ?? "Needs you: captcha. Open the job and finish it yourself. Applykar will not bypass it.",
+      });
+      return "needs_info";
     }
     if (result.status === "skipped" && result.missing.length) {
       const saved = await rememberQuestions(app.profileId, result.missing).catch(() => 0);

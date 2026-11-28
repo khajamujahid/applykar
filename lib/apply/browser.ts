@@ -8,6 +8,7 @@ import type { AnswerRecord } from "@/lib/domain";
 import { matchOption } from "@/lib/profile/answer-catalog";
 import { planForm, type Applicant, type FormQuestion } from "@/lib/apply/plan";
 import { assertApplyHost, type ApplySource } from "@/lib/apply/hosts";
+import { challengeResult } from "@/lib/apply/challenge";
 
 export type VerificationLookup = {
   getCode(employer: string): Promise<string | null>;
@@ -153,7 +154,8 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     const text = (await page.locator("body").innerText().catch(() => "")).slice(0, 4000);
     const blocked = /403 error|request could not be satisfied|attention required|cf-error|access denied|sorry, you have been blocked/i.test(text);
     const closed = /couldn'?t find anything here|no longer (available|accepting|open)|(posting|job|position) (has been |was )?(closed|filled|removed)|page not found|\b404\b/i.test(text);
-    return { status: "failed", missing: [], proofNote: null, screenshotPath: null, error: blocked ? "The career site blocked the application form (Cloudflare or bot check). Open the original job link to apply." : closed ? "This job posting is closed or was removed by the employer." : "No application form was found." };
+    if (blocked) return challengeResult(null, "The career site blocked the application form (Cloudflare or bot check). Open the original job link to apply.");
+    return { status: "failed", missing: [], proofNote: null, screenshotPath: null, error: closed ? "This job posting is closed or was removed by the employer." : "No application form was found." };
   }
   const plan = planForm(questions, request.answers, request.applicant);
   for (const answer of plan.answers) {
@@ -208,14 +210,29 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   const shotDir = path.join(os.tmpdir(), "applykar", "proofs");
   await mkdir(shotDir, { recursive: true });
   const screenshotPath = path.join(shotDir, `${Date.now()}-${request.source}.png`);
-  const formShot = page.locator("form").first();
-  const shoot = async () => {
-    // A form that keeps re-rendering can't be element-captured; fall back to the page, and never fail the run over a proof image.
+  // Keep the last good buffer in memory so a late tab close (BambooHR) does not lose the proof.
+  let proof: Buffer | null = null;
+  const snap = async () => {
+    if (page.isClosed()) return;
     try {
-      const ok = (await formShot.count()) > 0 && (await formShot.screenshot({ path: screenshotPath, timeout: 10_000 }).then(() => true).catch(() => false));
-      if (!ok) await page.screenshot({ path: screenshotPath, fullPage: true, timeout: 15_000 }).catch(() => undefined);
+      const buf = await page.screenshot({ fullPage: true, timeout: 4_000 });
+      if (buf?.length) proof = buf;
     } catch {
-      /* the site may have closed the tab */
+      try {
+        const buf = await page.locator("form").first().screenshot({ timeout: 2_000 });
+        if (buf?.length) proof = buf;
+      } catch {
+        /* the site may have closed the tab */
+      }
+    }
+  };
+  await snap();
+  const shoot = async () => {
+    await snap();
+    try {
+      if (proof?.length) await writeFile(screenshotPath, proof);
+    } catch {
+      /* still return the path; the caller may also retry */
     }
   };
   if (!plan.ready || !request.submit) {
@@ -227,13 +244,7 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   }
   if (await hasVerificationChallenge(page)) {
     await shoot();
-    return {
-      status: "skipped",
-      missing: plan.missing,
-      proofNote: null,
-      screenshotPath,
-      error: "The page has a verification challenge. Applykar will not bypass it.",
-    };
+    return challengeResult(screenshotPath, undefined, filled);
   }
   await page.locator("button[type='submit'], input[type='submit'], button:has-text('Submit application')").first().click();
   await page.waitForTimeout(500);
