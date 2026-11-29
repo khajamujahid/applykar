@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-// Runs against a Vercel preview (PREVIEW_URL) whose DB is the throwaway E2E branch seeded by scripts/_e2e_seed.mjs.
+// Runs against a Vercel preview (PREVIEW_URL) whose DB is the throwaway E2E branch seeded by /workspace/applykar-resume/devtools/_e2e_seed.mjs (run from repo root).
 const token = process.env.E2E_TOKEN ?? "";
 
 test.beforeEach(async ({ page }) => {
