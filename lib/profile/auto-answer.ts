@@ -101,6 +101,10 @@ function isoPlusDays(days: number): string {
 }
 
 /** Drafts an answer, or null when the resume cannot honestly answer it (or it is sensitive). */
+function yesNoStart(q: string): boolean {
+  return /^(do|does|are|is|have|has|did|can|will|would)\b/i.test(q);
+}
+
 export function autoAnswer(label: string, options: string[], ctx: AutoContext, kind: "text" | "choice" = "text"): string | null {
   const q = label.trim();
   if (!q || SENSITIVE_RE.test(q)) return null;
@@ -113,6 +117,15 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     return corpus.match(new RegExp(`(?<![A-Za-z0-9])${esc}(?![A-Za-z0-9])`, "i"))?.[0] ?? t;
   }))];
 
+  const current = ctx.resume?.workExperience?.[0];
+  if (/(current|previous|most recent|present) (or (current|previous) )?(employer|company)/i.test(q)) return current?.company ? pick(current.company) : null;
+  if (/(current|previous|most recent|present) (or (current|previous) )?(job )?(title|position|role)/i.test(q)) return current?.role ? pick(current.role) : null;
+  if (/\breferr?(ed|al)?\b.*\byou\b|\bwho referred\b|referred by|employee referral/i.test(q)) return options.length ? pick("No") : yesNoStart(q) ? "No" : null;
+  // Applies to minors only; he is an adult, so "not applicable" when offered, else Yes.
+  if (/under (the age of )?18/i.test(q)) {
+    const na = options.find((o) => /n\/?a\b|not applicable|over 18|i am 18/i.test(o));
+    return na ?? pick("Yes");
+  }
   if (/date available|available start|start date|earliest.*(start|date)|when can you (start|begin)/i.test(q)) return pick(options.length ? "Immediately" : isoPlusDays(14));
   // "Do you have 3+ years of X?" -> Yes/No against the computed years (not a number).
   const minYears = q.match(/^(do|does|have|are)\b.*?(\d+)\+?\s*(?:or more\s*)?years?/i);
@@ -171,7 +184,8 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     if (yesNoQ && kind === "choice") return null;
     return null;
   }
-  if (q.length > 25) {
+  // Free text from resume bullets only for open-ended prompts (never for short factual fields).
+  if (q.length > 25 && /\b(tell|describe|explain|why|how|example|share|walk|summar|what (experience|project|have you|did you|was your)|experience (with|in|using))/i.test(q)) {
     const picks = bestBullets(q, ctx, 2);
     if (!picks.length) return null;
     const [a, b] = picks;

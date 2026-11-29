@@ -139,3 +139,19 @@ describe("yes/no topic questions", () => {
     expect(autoAnswer("Have you worked on claims workflows with low latency?", [], ctx)).toBe("Yes");
   });
 });
+
+describe("minor-only questions", () => {
+  it("prefers not applicable", () => {
+    expect(autoAnswer("If you are under 18 years of age, can you provide required proof of your eligibility to work?", ["Yes", "No", "N/A - I am over 18"], ctx)).toBe("N/A - I am over 18");
+  });
+});
+
+describe("factual fields", () => {
+  it("uses the latest role and never pastes bullets into short fields", () => {
+    const work = ctx.resume!.workExperience[0]!;
+    expect(autoAnswer("Who is your current or previous employer?", [], ctx)).toBe(work.company);
+    expect(autoAnswer("What is your current or previous job title?", [], ctx)).toBe(work.role);
+    expect(autoAnswer("Did someone from Acme refer you for this position?", [], ctx)).toBe("No");
+    expect(autoAnswer("What is your favorite internal team codename at our company?", [], ctx)).toBeNull();
+  });
+});
