@@ -413,6 +413,7 @@ async function fillWorkdayHistory(page: Page, request: ApplyRequest) {
       const schoolBox = group.locator("[data-automation-id='formField-school'], [data-automation-id='formField-schoolName']").first();
       // Typeahead picks sometimes don't stick (GE); check "1 item selected" and try once more.
       const schoolSet = async () => /[1-9] items? selected/i.test((await schoolBox.innerText().catch(() => "")) || "") || Boolean(((await school.inputValue().catch(() => "")) || "").trim() && !(await schoolBox.locator("[data-automation-id='multiSelectContainer']").count()));
+      if (process.env.APPLY_DEBUG) console.log("school state", await school.count(), await schoolSet(), JSON.stringify(((await schoolBox.innerText().catch(() => "")) || "").slice(0, 80)), JSON.stringify(await school.inputValue().catch(() => "?")));
       for (let attempt = 0; attempt < 2 && (await school.count()) > 0 && !(await schoolSet()); attempt++) {
         await school.fill("").catch(() => undefined);
         await school.click({ force: true }).catch(() => undefined);
