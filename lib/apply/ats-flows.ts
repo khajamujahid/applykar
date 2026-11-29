@@ -115,7 +115,7 @@ function workdayValue(field: WorkdayField, request: ApplyRequest): string | null
     default: {
       if (/\bgender\b|\bsex\b/i.test(field.label)) return savedValue(answers, "eeo_gender") ?? "Prefer not to say";
       if (/\brace\b|ethnic/i.test(field.label)) return savedValue(answers, "eeo_race") ?? "Prefer not to say";
-      if (/veteran|military/i.test(field.label)) return savedValue(answers, "eeo_veteran") ?? "Prefer not to say";
+      if (/veteran/i.test(field.label) || (/military/i.test(field.label) && !/government|civil service|employ/i.test(field.label))) return savedValue(answers, "eeo_veteran") ?? "Prefer not to say";
       if (/disabilit/i.test(field.label)) return savedValue(answers, "eeo_disability") ?? "Prefer not to say";
       // Signature / self-ID "Date" boxes take today's date, never a drafted answer.
       if (/^(date|today'?s date|signature date|date signed)\*?$/i.test(field.label.trim())) {
