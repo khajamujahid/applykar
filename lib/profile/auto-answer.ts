@@ -136,6 +136,11 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     if (!options.length) return degrees[0] ?? null;
     return options.find((o) => new RegExp(level, "i").test(o)) ?? null;
   }
+  // English proficiency: he works in English in the U.S.; the highest level offered.
+  if (/english (level|proficiency|fluency)|level of english|how (well|fluent).*english|rate your .*english/i.test(q)) {
+    if (!options.length) return "Fluent (professional working proficiency)";
+    return options.find((o) => /native|bilingual|c2|fluent|full professional/i.test(o)) ?? options[options.length - 1] ?? null;
+  }
   // Travel willingness: open to what the role needs.
   if (/willing(ness)? to travel|how often .*travel|travel (requirement|percentage)|ability to travel/i.test(q) && options.length) {
     return options.find((o) => /as (much as )?(needed|required)|whatever|any amount/i.test(o)) ?? options.find((o) => /^yes/i.test(o.trim())) ?? options.find((o) => !/never|prefer not|^no\b|none|0%/i.test(o)) ?? null;
@@ -214,7 +219,7 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     const supported = options.filter((o) => o.trim().length > 2 && mentions(corpus, o.trim()));
     if (supported.length === 1) return supported[0]!;
     // "Select all that apply" with nothing on the resume: the explicit none option when there is one.
-    if (!supported.length && /select all|all that apply|any of the following/i.test(q)) return options.find((o) => /^(none|n\/?a|not applicable|i do not have)/i.test(o.trim())) ?? null;
+    if (!supported.length && /select all|all that apply|any of the following|which of (these|the following)/i.test(q)) return options.find((o) => /^(none|n\/?a|not applicable|i do not have)/i.test(o.trim())) ?? null;
     if (yesNoQ && kind === "choice") return null;
     return null;
   }
