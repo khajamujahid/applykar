@@ -116,7 +116,7 @@ export async function getAnswers(profileId: string): Promise<AnswerRecord[]> {
     rows = await getDb().select().from(standardAnswers).where(eq(standardAnswers.profileId, profileId));
   }
   return rows
-    .map((row) => ({ key: row.key, question: row.question, answer: row.answer }))
+    .map((row) => ({ key: row.key, question: row.question, answer: row.answer, source: row.source ?? null }))
     .sort((a, b) => a.key.localeCompare(b.key));
 }
 
@@ -209,10 +209,37 @@ export async function updateAnswers(profileId: string, answers: AnswerRecord[]):
       .values({ profileId, key: answer.key, question: answer.question, answer: answer.answer })
       .onConflictDoUpdate({
         target: [standardAnswers.profileId, standardAnswers.key],
-        set: { question: answer.question, answer: answer.answer, updatedAt: new Date() },
+        set: { question: answer.question, answer: answer.answer, source: null, updatedAt: new Date() },
       });
   }
   return getAnswers(profileId);
+}
+
+/**
+ * Saves answers the bot drafted from the resume (source "auto_resume") so the next form reuses them and the owner
+ * can review them in Profiles. Never overwrites an answer the owner typed.
+ */
+export async function saveAutoAnswers(profileId: string, drafts: { label: string; answer: string }[]): Promise<number> {
+  const answers = await getAnswers(profileId);
+  const db = getDb();
+  let saved = 0;
+  for (const draft of drafts) {
+    const question = cleanQuestion(draft.label);
+    if (!question || !draft.answer.trim() || question.length > 300) continue;
+    const key = matchAnswerKey(question, answers) ?? customAnswerKey(question);
+    const existing = answers.find((a) => a.key === key);
+    if (existing?.answer.trim()) continue;
+    await db
+      .insert(standardAnswers)
+      .values({ profileId, key, question: existing?.question ?? question, answer: draft.answer.trim(), source: "auto_resume" })
+      .onConflictDoUpdate({
+        target: [standardAnswers.profileId, standardAnswers.key],
+        set: { answer: draft.answer.trim(), source: "auto_resume", updatedAt: new Date() },
+        where: sql`${standardAnswers.answer} = ''`,
+      });
+    saved++;
+  }
+  return saved;
 }
 
 export async function setActiveProfile(profileId: string, email?: string): Promise<ProfileRecord> {

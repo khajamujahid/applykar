@@ -222,6 +222,8 @@ export const standardAnswers = pgTable(
     key: text("key").notNull(),
     question: text("question").notNull(),
     answer: text("answer").notNull(),
+    /** null = typed by the owner; "auto_resume" = drafted from the resume during an application. */
+    source: text("source"),
     updatedAt: timestamps.updatedAt,
   },
   (table) => [uniqueIndex("standard_answers_profile_key_idx").on(table.profileId, table.key)],

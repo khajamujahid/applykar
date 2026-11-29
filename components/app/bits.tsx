@@ -46,8 +46,8 @@ export function MatchRing({ score, size = 62 }: { score: number; size?: number }
 }
 
 export const STATUS_LABEL: Record<ApplicationStatus, string> = {
-  queued: "Queued",
-  applying: "Applying…",
+  queued: "Starting…",
+  applying: "Submitting…",
   ready_for_review: "Ready to submit",
   needs_info: "Needs info",
   applied: "Applied",

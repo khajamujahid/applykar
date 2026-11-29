@@ -39,7 +39,7 @@ export default async function ProfilesPage({ searchParams }: { searchParams: Pro
     .filter((a) => !HIDDEN_ANSWER_KEYS.has(a.key))
     .map((a) => {
       const entry = catalogEntry(a.key);
-      return { key: a.key, question: entry?.question ?? a.question, answer: a.answer, label: entry?.label ?? a.question, group: entry?.group ?? "Custom questions", custom: !entry };
+      return { key: a.key, question: entry?.question ?? a.question, answer: a.answer, label: entry?.label ?? a.question, group: entry?.group ?? "Custom questions", custom: !entry, auto: a.source === "auto_resume" };
     })
     .sort((x, y) => order(x.key) - order(y.key));
   return (

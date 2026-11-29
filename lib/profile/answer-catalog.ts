@@ -30,18 +30,19 @@ export const ANSWER_CATALOG: CatalogEntry[] = [
   { key: "phone", group: "Contact", label: "Phone", question: "Phone number", answer: "", match: /phone|mobile|cell/i },
   { key: "address_line1", group: "Contact", label: "Street address", question: "Street address (line 1)", answer: "", match: /address line ?1|street address|^address$|home address|mailing address|current address|residential address/i },
   { key: "address_line2", group: "Contact", label: "Address line 2", question: "Address line 2 (apt, suite)", answer: "", match: /address line ?2|apartment|\bapt\b|\bsuite\b/i },
-  { key: "location", group: "Contact", label: "Current location", question: "Current location (city, state)", answer: "Berlin, Connecticut, United States", match: /^location\b|current location|where are you (currently )?(located|based)|location \(city\)/i },
-  { key: "city", group: "Contact", label: "City", question: "City", answer: "Berlin", match: /\bcity\b|\btown\b/i },
+  { key: "location", group: "Contact", label: "Current location", question: "Current location (city, state)", answer: "New Haven, Connecticut, United States", match: /^location\b|current location|where are you (currently )?(located|based)|location \(city\)/i },
+  { key: "city", group: "Contact", label: "City", question: "City", answer: "New Haven", match: /\bcity\b|\btown\b/i },
   { key: "state_region", group: "Contact", label: "State", question: "State", answer: "Connecticut", match: /^state\b|state\/province|province|^region$|state of residence|what state|which (u\.?s\.?|us) state/i },
   { key: "postal_code", group: "Contact", label: "ZIP code", question: "ZIP / postal code", answer: "", match: /postal|\bzip\b/i },
   { key: "country", group: "Contact", label: "Country", question: "Country of residence", answer: "United States", match: /^country$|country of residence|^country \(|current country|^country\/region$/i },
-  { key: "linkedin", group: "Contact", label: "LinkedIn", question: "LinkedIn profile URL", answer: "https://www.linkedin.com/in/mujahiddin-md-6b21b1390", match: /linked ?in/i },
+  { key: "linkedin", group: "Contact", label: "LinkedIn", question: "LinkedIn profile URL", answer: "https://www.linkedin.com/in/khaja-muj-76b529410", match: /linked ?in/i },
   { key: "github", group: "Contact", label: "GitHub", question: "GitHub profile URL", answer: "https://github.com/khajamujahid", match: /git ?hub/i },
   { key: "portfolio", group: "Contact", label: "Portfolio / website", question: "Portfolio or personal website", answer: "https://portfolio-one-theta-71.vercel.app", match: /portfolio|personal (web)?site|^website|website url|\bblog\b|other (website|link|url)/i },
 
   // Work eligibility
   { key: "age_18", group: "Work eligibility", label: "18 or older", question: "Are you at least 18 years old?", answer: "Yes", match: /\b18\b.*(years|older|age)|over 18|at least 18|age of 18|\b18\+|legal (working )?age|age of majority/i },
   { key: "sponsorship", group: "Work eligibility", label: "Needs sponsorship", question: "Will you now or in the future require visa sponsorship?", answer: "No. I do not need sponsorship now or in the future.", match: /sponsor|h-?1b/i },
+  { key: "green_card_or_citizen", group: "Work eligibility", label: "Green Card holder or U.S. citizen", question: "Are you a Green Card holder or a U.S. citizen?", answer: "Yes", match: /green card holder or|(green card|permanent resident) or (a )?(u\.?s\.? )?citizen|citizen or (a )?(green card|permanent resident|lawful permanent)|are you (a |an )?(u\.?s\.? )?(green card holder|permanent resident|lawful permanent resident)\b/i },
   { key: "us_citizen", group: "Work eligibility", label: "U.S. citizen", question: "Are you a U.S. citizen?", answer: "No. I am a U.S. lawful permanent resident (Green Card holder).", match: /\bu\.?\s?s\.? citizen|united states citizen|are you a citizen|citizenship status/i },
   { key: "immigration_status", group: "Work eligibility", label: "Work authorization type", question: "What is your current work authorization / immigration status?", answer: "U.S. Permanent Resident (Green Card)", match: /immigration status|visa status|current (work )?(authori[sz]ation|visa|immigration) status|type of (work )?(authori[sz]ation|visa)|authori[sz]ation (type|status)/i },
   { key: "work_authorization", group: "Work eligibility", label: "Authorized to work in the U.S.", question: "Are you legally authorized to work in the United States?", answer: "Yes. I am a U.S. lawful permanent resident (Green Card holder).", match: /authori[sz]ed to work|work authori[sz]ation|legally (authori[sz]ed|eligible|permitted)|eligible to work|right to work|employment eligibility/i },
@@ -180,7 +181,8 @@ export function matchOption(value: string, options: string[]): string | null {
     if (exact) return exact;
   }
   if (DECLINE_RE.test(value)) {
-    const decline = opts.find((o) => DECLINE_RE.test(o) || /not (specified|declared|listed)|^i don'?t know/i.test(o));
+    // "Not listed" is a real gender option, not a decline; only use soft fallbacks when no decline option exists.
+    const decline = opts.find((o) => DECLINE_RE.test(o)) ?? opts.find((o) => /not (specified|declared)|^i don'?t know/i.test(o));
     if (decline) return decline;
   }
   const yesNo = /^(yes|no)\b/i.exec(value.trim());

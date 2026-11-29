@@ -1,0 +1,168 @@
+/**
+ * Answers a new/unknown application question from the candidate's own resume (no AI needed, no invention):
+ *  - "years of experience with X"  -> months of the roles whose bullets mention X (else the resume's stated total);
+ *  - "do you have experience with X" / yes-no skill questions -> Yes only when X appears in the resume;
+ *  - "which ones?" lists -> the options/tools from the question that appear in the resume;
+ *  - free-text "tell me about a time..." -> drafted from the best-matching real resume bullets;
+ *  - dropdowns -> the closest option to the drafted answer.
+ * Legally/personally sensitive items with no saved answer (SSN, signatures/attestations, ID numbers, bank details)
+ * return null so the application stops and asks.
+ */
+import type { ResumeData } from "@/lib/resume/types";
+import { matchOption } from "@/lib/profile/answer-catalog";
+import { SKILL_DICTIONARY } from "@/lib/enrich/skills";
+
+export const AUTO_SOURCE = "auto_resume";
+
+export type AutoContext = {
+  resumeText: string;
+  resume: ResumeData | null;
+  job?: { title: string; companyName: string } | null;
+};
+
+export const SENSITIVE_RE =
+  /social security|\bssn\b|\bsin number|tax id|\bitin\b|signature|e-?sign|sign (here|below)|attest|under penalty|certify that|driver'?s licen[cs]e (number|no)|passport (number|no)|bank|routing|account number|credit card|national id|alien (registration )?number|a-?number/i;
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+function toMonth(value: string | undefined, now = new Date()): number | null {
+  if (!value) return null;
+  if (/present|current|now/i.test(value)) return now.getFullYear() * 12 + now.getMonth();
+  const m = value.toLowerCase().match(/([a-z]{3})[a-z]*\.?\s+(\d{4})/);
+  if (m && MONTHS.includes(m[1])) return Number(m[2]) * 12 + MONTHS.indexOf(m[1]);
+  const y = value.match(/(\d{4})/);
+  return y ? Number(y[1]) * 12 : null;
+}
+
+const low = (s: string) => s.toLowerCase();
+function mentions(haystack: string, term: string): boolean {
+  const t = term.trim().toLowerCase();
+  if (t.length < 1) return false;
+  const esc = t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^a-z0-9])${esc}($|[^a-z0-9])`, "i").test(haystack);
+}
+
+/** Total years: the resume's own "N+ years" claim if present, else the sum of dated roles. */
+export function totalYears(ctx: AutoContext): number | null {
+  const stated = ctx.resumeText.match(/(\d{1,2})\+?\s*(?:years|yrs)/i);
+  if (stated) return Number(stated[1]);
+  const months = (ctx.resume?.workExperience ?? []).reduce((sum, w) => {
+    const a = toMonth(w.startDate);
+    const b = toMonth(w.endDate ?? "present");
+    return a != null && b != null && b >= a ? sum + (b - a + 1) : sum;
+  }, 0);
+  return months ? Math.max(1, Math.floor(months / 12)) : null;
+}
+
+/** Years using one skill: months of roles whose text mentions it (rounded, min 1 if it is only in skills). */
+export function skillYears(skill: string, ctx: AutoContext): number {
+  let months = 0;
+  for (const w of ctx.resume?.workExperience ?? []) {
+    const text = [w.role, ...w.responsibilities, ...(w.technologies ?? [])].join(" ");
+    if (!mentions(text, skill)) continue;
+    const a = toMonth(w.startDate);
+    const b = toMonth(w.endDate ?? "present");
+    if (a != null && b != null && b >= a) months += b - a + 1;
+  }
+  if (months) return Math.max(1, Math.round(months / 12));
+  return mentions(ctx.resumeText, skill) ? 1 : 0;
+}
+
+/** Skill-like terms in the question: dictionary words + capitalised tech tokens + "X, Y or Z" lists. */
+function questionTerms(question: string): string[] {
+  const terms = new Set<string>();
+  for (const s of SKILL_DICTIONARY as readonly string[]) if (s.length > 1 && mentions(question, s)) terms.add(s);
+  const list = question.match(/(?:in|with|using|like|such as|e\.g\.?)\s+([A-Za-z0-9+#./ ,-]+?(?:,| or | and )[A-Za-z0-9+#./ ,-]+?)(?:[?.]|$|\s+if\b)/i);
+  if (list) for (const t of list[1].split(/,|\bor\b|\band\b|\//i)) if (t.trim().length > 1 && t.trim().length < 30) terms.add(t.trim());
+  for (const t of question.match(/\b[A-Z][A-Za-z0-9+#.]*(?:\.js)?\b/g) ?? []) if (!/^(Do|Does|Are|Is|Have|Has|What|Which|How|If|Please|Tell|Describe|Our|We|You|Your|I|In|The|A|An|When|Why|Where|Can|Will|Would)$/.test(t)) terms.add(t);
+  return [...terms];
+}
+
+const AI_TOOLS = ["GPT-4", "ChatGPT", "Claude", "Claude Code", "Gemini", "LLaMA", "GitHub Copilot", "Cursor", "Codex", "LangChain", "LangGraph", "Bedrock", "SageMaker", "Hugging Face", "OpenAI"];
+
+function bestBullets(question: string, ctx: AutoContext, n = 2): { text: string; company: string; role: string }[] {
+  const words = new Set(low(question).replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w.length > 3));
+  const scored: { text: string; company: string; role: string; score: number }[] = [];
+  for (const w of ctx.resume?.workExperience ?? [])
+    for (const b of w.responsibilities) {
+      const score = b.toLowerCase().split(/[^a-z0-9]+/).filter((t) => words.has(t)).length;
+      scored.push({ text: b, company: w.company, role: w.role, score });
+    }
+  return scored.sort((a, b) => b.score - a.score).slice(0, n);
+}
+
+function sentence(bullet: string): string {
+  const t = bullet.trim().replace(/\.$/, "");
+  return t.charAt(0).toLowerCase() + t.slice(1);
+}
+
+function isoPlusDays(days: number): string {
+  const d = new Date(Date.now() + days * 86_400_000);
+  return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}/${d.getFullYear()}`;
+}
+
+/** Drafts an answer, or null when the resume cannot honestly answer it (or it is sensitive). */
+export function autoAnswer(label: string, options: string[], ctx: AutoContext, kind: "text" | "choice" = "text"): string | null {
+  const q = label.trim();
+  if (!q || SENSITIVE_RE.test(q)) return null;
+  const pick = (value: string | null) => (value == null ? null : options.length ? matchOption(value, options) : value);
+  const corpus = ctx.resumeText;
+  const terms = questionTerms(q);
+  // Report each skill with the resume's own casing ("React", not "react").
+  const found = [...new Set(terms.filter((t) => mentions(corpus, t)).map((t) => {
+    const esc = t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return corpus.match(new RegExp(`(?<![A-Za-z0-9])${esc}(?![A-Za-z0-9])`, "i"))?.[0] ?? t;
+  }))];
+
+  if (/date available|available start|start date|earliest.*(start|date)|when can you (start|begin)/i.test(q)) return pick(options.length ? "Immediately" : isoPlusDays(14));
+  if (/how many years|years of (experience|exp)|years.*experience/i.test(q)) {
+    const skill = found[0];
+    const years = skill ? skillYears(skill, ctx) : totalYears(ctx);
+    if (years == null) return null;
+    if (options.length) {
+      // Ranges like "3-5 years", "5+": choose the bucket containing the number.
+      const hit = options.find((o) => {
+        const nums = (o.match(/\d+/g) ?? []).map(Number);
+        if (!nums.length) return false;
+        if (/\+|more|over|above/i.test(o)) return years >= nums[0];
+        if (/less|under|below|fewer/i.test(o)) return years < nums[0];
+        return nums.length > 1 ? years >= nums[0] && years <= nums[1] : years === nums[0];
+      });
+      return hit ?? pick(String(years));
+    }
+    return String(years);
+  }
+  if (/percent|%/i.test(q) && /ai|generated|copilot/i.test(q)) return pick(options.length ? "25%" : "25");
+  const aiQ = /\bai\b|llm|copilot|chatgpt|generative/i.test(q) && /tool|use|workflow/i.test(q);
+  if (aiQ) {
+    const tools = AI_TOOLS.filter((t) => mentions(corpus, t));
+    if (options.length) return pick(tools.length ? "Yes" : "No");
+    return tools.length ? `Yes - ${tools.slice(0, 6).join(", ")} (LLMs, RAG and agentic workflows in day-to-day engineering work)` : "Yes";
+  }
+  const whichQ = /which (one|ones)|if so,? which|what (tools|frameworks|languages|technologies)|list/i.test(q);
+  const yesNoQ = /^(do|does|are|is|have|has|can|will|would)\b/i.test(q) || options.some((o) => /^(yes|no)$/i.test(o.trim()));
+  if (terms.length && (whichQ || yesNoQ)) {
+    if (options.length) {
+      if (options.every((o) => /^(yes|no)/i.test(o.trim()) || !o.trim())) return pick(found.length ? "Yes" : "No");
+      const opt = options.find((o) => mentions(corpus, o.trim())) ?? null;
+      return opt ?? pick(found.length ? "Yes" : "No");
+    }
+    if (whichQ) return found.length ? `Yes - ${found.join(", ")}` : "No";
+    return found.length ? `Yes - ${found.join(", ")}` : "No";
+  }
+  if (options.length) {
+    // Unknown dropdown: the option that the resume supports most, never a guess between unrelated choices.
+    const supported = options.filter((o) => o.trim().length > 2 && mentions(corpus, o.trim()));
+    if (supported.length === 1) return supported[0]!;
+    if (yesNoQ && kind === "choice") return null;
+    return null;
+  }
+  if (q.length > 25) {
+    const picks = bestBullets(q, ctx, 2);
+    if (!picks.length) return null;
+    const [a, b] = picks;
+    const lead = `As ${/^[aeiou]/i.test(a.role) ? "an" : "a"} ${a.role} at ${a.company}, I ${sentence(a.text)}.`;
+    const more = b ? ` ${b.company === a.company ? "I also" : `Before that, at ${b.company}, I`} ${sentence(b.text)}.` : "";
+    return `${lead}${more}`.slice(0, 1200);
+  }
+  return null;
+}

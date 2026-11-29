@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ExternalLink } from "lucide-react";
-import { AppliedRowLink } from "@/components/app/applied-row";
+import { AppliedRowLink, AppliedSearch, LiveRefresh, SubmitNowButton } from "@/components/app/applied-row";
 import { CompanyLogo, OpenFinishLink, StatusPill, timeAgo } from "@/components/app/bits";
 import { needsCaptchaLabel } from "@/lib/apply/challenge";
 import { currentProfile } from "@/lib/current";
@@ -17,10 +17,11 @@ const TABS: { key: string; label: string; statuses?: ApplicationStatus[] }[] = [
   { key: "failed", label: "Failed", statuses: ["failed"] },
 ];
 
-export default async function AppliedPage({ searchParams }: { searchParams: Promise<{ status?: string }> }) {
-  const { status = "all" } = await searchParams;
+export default async function AppliedPage({ searchParams }: { searchParams: Promise<{ status?: string; q?: string }> }) {
+  const { status = "all", q = "" } = await searchParams;
   const { profile } = await currentProfile();
-  const rows = await listApplied(profile.id);
+  const [all, found] = await Promise.all([listApplied(profile.id), q.trim() ? listApplied(profile.id, q) : null]);
+  const rows = all;
   const count = (s: ApplicationStatus[]) => rows.filter((r) => s.includes(r.status)).length;
   const stats = [
     { label: "Applied", value: count(["applied", "interview"]) },
@@ -29,11 +30,24 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
     { label: "Interviews", value: count(["interview"]) },
   ];
   const tab = TABS.find((t) => t.key === status) ?? TABS[0];
-  const visible = tab.statuses ? rows.filter((r) => tab.statuses!.includes(r.status)) : rows.filter((r) => r.status !== "withdrawn");
+  const pool = found ?? rows;
+  const visible = tab.statuses ? pool.filter((r) => tab.statuses!.includes(r.status)) : pool.filter((r) => r.status !== "withdrawn");
+  const active = rows.some((r) => r.status === "queued" || r.status === "applying");
+  const tabHref = (key: string) => {
+    const params = new URLSearchParams();
+    if (key !== "all") params.set("status", key);
+    if (q.trim()) params.set("q", q.trim());
+    const qs = params.toString();
+    return qs ? `/applications?${qs}` : "/applications";
+  };
   return (
     <div className="scroll-thin h-full overflow-y-auto bg-white">
       <div className="mx-auto max-w-[1180px] px-6 py-6">
-        <h1 className="text-[24px] font-semibold tracking-tight">Applications</h1>
+        {active ? <LiveRefresh /> : null}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-[24px] font-semibold tracking-tight">Applications</h1>
+          <AppliedSearch initial={q} />
+        </div>
         <div className="mt-5 grid grid-cols-2 gap-4 md:grid-cols-4">
           {stats.map((s) => (
             <div key={s.label} className="rounded-xl border border-border bg-white px-5 py-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
@@ -46,7 +60,7 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
           {TABS.map((t) => (
             <Link
               key={t.key}
-              href={t.key === "all" ? "/applications" : `/applications?status=${t.key}`}
+              href={tabHref(t.key)}
               className={`-mb-px border-b-2 px-3 py-2 text-[13.5px] ${t.key === tab.key ? "border-primary font-medium text-[#2f2496]" : "border-transparent text-[#3f3e55] hover:text-foreground"}`}
             >
               {t.label}
@@ -69,7 +83,7 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
               {visible.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="px-4 py-12 text-center text-muted-foreground">
-                    Nothing here yet. Press Apply on any job and it shows up here with its status.
+                    {q.trim() ? `No applications match "${q.trim()}".` : "Nothing here yet. Press Apply on any job and it shows up here with its status."}
                   </td>
                 </tr>
               ) : null}
@@ -98,13 +112,16 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
                     </span>
                   </td>
                   <td className="whitespace-nowrap px-4 py-3">
-                    {r.hasProof ? (
-                      <Link href={`/applications/${r.id}?tab=details`} className="text-[12.5px] font-medium text-[#2f2496] hover:underline">
-                        View proof
-                      </Link>
-                    ) : (
-                      <span className="text-[12.5px] text-muted-foreground">No proof yet</span>
-                    )}
+                    <span className="inline-flex items-center gap-3">
+                      {r.status === "ready_for_review" || r.status === "failed" ? <SubmitNowButton id={r.id} label={r.status === "failed" ? "Retry" : "Submit now"} /> : null}
+                      {r.hasTailored ? (
+                        <Link href={`/applications/${r.id}?tab=resume`} className="text-[12.5px] font-medium text-[#2f2496] hover:underline">
+                          Tailored resume
+                        </Link>
+                      ) : (
+                        <span className="text-[12.5px] text-muted-foreground">{r.status === "queued" || r.status === "applying" ? "Tailoring…" : "—"}</span>
+                      )}
+                    </span>
                   </td>
                   <td className="whitespace-nowrap px-4 py-3">
                     {needsCaptchaLabel(r.missing) ? (

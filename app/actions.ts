@@ -132,6 +132,14 @@ function checked(formData: FormData, name: string): string[] {
     .filter(Boolean);
 }
 
+/** Keep the uploaded resume file as-is (it is uploaded when tailoring is not possible). */
+async function storeResumeFile(profileId: string, bytes: Uint8Array, mime: string) {
+  const { getDb } = await import("@/lib/db/client");
+  const { profiles } = await import("@/lib/db/schema");
+  const { eq } = await import("drizzle-orm");
+  await getDb().update(profiles).set({ resumeFile: Buffer.from(bytes), resumeMime: mime || "application/octet-stream" }).where(eq(profiles.id, profileId));
+}
+
 export async function completeOnboardingAction(formData: FormData) {
   const { profile } = await currentProfile();
   const file = formData.get("resume");
@@ -140,8 +148,10 @@ export async function completeOnboardingAction(formData: FormData) {
   let parsed = parseResume(resumeText);
   if (file instanceof File && file.size > 0) {
     if (file.size > 5_000_000) throw new Error("Resume must be 5 MB or smaller.");
-    resumeText = await extractResumeText(file.name, new Uint8Array(await file.arrayBuffer()));
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    resumeText = await extractResumeText(file.name, bytes);
     resumeFilename = file.name;
+    await storeResumeFile(profile.id, bytes, file.type);
     parsed = parseResume(resumeText);
   }
   const interests = checked(formData, "interests");
@@ -178,8 +188,10 @@ export async function saveProfileAction(formData: FormData) {
   let resumeFilename = profile.resumeFilename;
   if (file instanceof File && file.size > 0) {
     if (file.size > 5_000_000) throw new Error("Resume must be 5 MB or smaller.");
-    resumeText = await extractResumeText(file.name, new Uint8Array(await file.arrayBuffer()));
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    resumeText = await extractResumeText(file.name, bytes);
     resumeFilename = file.name;
+    await storeResumeFile(profile.id, bytes, file.type);
   }
   const list = (name: string) =>
     String(formData.get(name) ?? "")
@@ -269,17 +281,40 @@ export async function answerAndRetryAction(applicationId: string, formData: Form
       const key = await answerKey(question, profile.id);
       items.push({ key, question: catalogEntry(key)?.question ?? question, answer: String(v).trim() });
     }
-    await updateAnswers(profile.id, items);
+    const { normalizeAddressAnswers } = await import("@/lib/profile/address");
+    await updateAnswers(profile.id, normalizeAddressAnswers(items));
   }
+  await requeueAndStart(profile.id, applicationId);
+}
+
+/** Queue the application again (as an explicit "submit" request) and start applying right away in this function. */
+async function requeueAndStart(profileId: string, applicationId: string) {
   const { getDb } = await import("@/lib/db/client");
   const { applications } = await import("@/lib/db/schema");
   const { and, eq } = await import("drizzle-orm");
-  const rows = await getDb().select({ jobId: applications.jobId }).from(applications).where(and(eq(applications.id, applicationId), eq(applications.profileId, profile.id))).limit(1);
+  const rows = await getDb().select({ jobId: applications.jobId }).from(applications).where(and(eq(applications.id, applicationId), eq(applications.profileId, profileId))).limit(1);
   if (rows[0]) {
-    const { queueApply } = await import("@/lib/apply/pipeline");
-    await queueApply(profile.id, rows[0].jobId);
+    const { queueApply, drainQueue } = await import("@/lib/apply/pipeline");
+    const queued = await queueApply(profileId, rows[0].jobId, { submit: true });
+    if (queued.status === "queued") {
+      const { after } = await import("next/server");
+      const { headers } = await import("next/headers");
+      const h = await headers();
+      const origin = `${h.get("x-forwarded-proto") ?? "https"}://${h.get("host")}`;
+      const { launchChromium } = await import("@/lib/resume/pdf");
+      after(async () => {
+        await drainQueue(launchChromium, { ids: [queued.id], origin });
+      });
+    }
   }
   revalidatePath(`/applications/${applicationId}`);
+  revalidatePath("/applications");
+}
+
+/** "Submit now" on a filled application that stopped before submit (or Retry on a failed one). */
+export async function submitNowAction(applicationId: string) {
+  const { profile } = await currentProfile();
+  await requeueAndStart(profile.id, applicationId);
 }
 
 async function targetProfileId(profileId?: string) {
@@ -291,7 +326,8 @@ async function targetProfileId(profileId?: string) {
 
 export async function saveAnswerAction(key: string, question: string, answer: string, profileId?: string) {
   const id = await targetProfileId(profileId);
-  await updateAnswers(id, [{ key, question, answer: answer.trim() }]);
+  const { normalizeAddressAnswers } = await import("@/lib/profile/address");
+  await updateAnswers(id, normalizeAddressAnswers([{ key, question, answer: answer.trim() }]));
   revalidatePath("/profiles");
 }
 

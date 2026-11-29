@@ -47,6 +47,7 @@
   var RULES = [
     { key: "age_18", pattern: /\b18\b.*(years|older|age)|over 18|at least 18|age of 18|\b18\+|legal (working )?age|age of majority/i },
     { key: "sponsorship", pattern: /sponsor|h-?1b/i },
+    { key: "green_card_or_citizen", pattern: /green card holder or|(green card|permanent resident) or (a )?(u\.?s\.? )?citizen|citizen or (a )?(green card|permanent resident|lawful permanent)|are you (a |an )?(u\.?s\.? )?(green card holder|permanent resident|lawful permanent resident)\b/i },
     { key: "us_citizen", pattern: /\bu\.?\s?s\.? citizen|united states citizen|are you a citizen|citizenship status/i },
     { key: "immigration_status", pattern: /immigration status|visa status|current (work )?(authori[sz]ation|visa|immigration) status|type of (work )?(authori[sz]ation|visa)|authori[sz]ation (type|status)/i },
     { key: "work_authorization", pattern: /authori[sz]ed to work|work authori[sz]ation|legally (authori[sz]ed|eligible|permitted)|eligible to work|right to work|employment eligibility/i },

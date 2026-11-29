@@ -7,7 +7,9 @@ import { matchOption } from "@/lib/profile/answer-catalog";
 import { hasVerificationChallenge, type ApplyRequest, type ApplyResult } from "@/lib/apply/browser";
 import { challengeResult } from "@/lib/apply/challenge";
 
-async function shot(page: Page, source: string): Promise<string> {
+/** Proof screenshots are off by default (they cost seconds per step); APPLY_PROOF=1 turns them back on for debugging. */
+async function shot(page: Page, source: string): Promise<string | null> {
+  if (process.env.APPLY_PROOF !== "1") return null;
   const dir = path.join(os.tmpdir(), "applykar", "proofs");
   await mkdir(dir, { recursive: true });
   const file = path.join(dir, `${Date.now()}-${source}.png`);
@@ -109,7 +111,7 @@ function workdayValue(field: WorkdayField, request: ApplyRequest): string | null
       if (/\brace\b|ethnic/i.test(field.label)) return savedValue(answers, "eeo_race") ?? "Prefer not to say";
       if (/veteran|military/i.test(field.label)) return savedValue(answers, "eeo_veteran") ?? "Prefer not to say";
       if (/disabilit/i.test(field.label)) return savedValue(answers, "eeo_disability") ?? "Prefer not to say";
-      const planned = planForm([{ id, label: field.label, required: field.required, kind: "text", options: [] }], answers, request.applicant);
+      const planned = planForm([{ id, label: field.label, required: field.required, kind: "text", options: [] }], answers, request.applicant, request.autoAnswer);
       if (/salary|compensation|desired pay|expected pay/i.test(field.label) && !/hour|hourly|per hour/i.test(field.label)) {
         const raw = planned.answers[0]?.value ?? savedValue(answers, "salary_expectation") ?? "";
         const match = raw.match(/\$?\s*(\d{2,3}(?:,\d{3})+|\d{4,6})/);
@@ -505,7 +507,7 @@ export async function applyIcims(page: Page, request: ApplyRequest): Promise<App
           .filter(Boolean),
       )
       .catch(() => [])) as unknown as FormQuestion[];
-    const plan = planForm(questions as FormQuestion[], request.answers, request.applicant);
+    const plan = planForm(questions as FormQuestion[], request.answers, request.applicant, request.autoAnswer);
     for (const answer of plan.answers) {
       const control = frame.locator(answer.id).first();
       const tag = await control.evaluate((node: Element) => node.tagName.toLowerCase()).catch(() => "");

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, CalendarDays, Download, ExternalLink, Loader2, Pencil, PieChart, Plus, X } from "lucide-react";
 import { answerAndRetryAction, markInterviewAction, tailorNowAction, withdrawAction } from "@/app/actions";
 import { CompanyLogo, OpenFinishLink, StatusPill } from "@/components/app/bits";
+import { LiveRefresh, SubmitNowButton } from "@/components/app/applied-row";
 import { needsCaptchaLabel } from "@/lib/apply/challenge";
 import type { ApplicationStatus } from "@/lib/domain";
 import type { TailoringChange } from "@/lib/resume/types";
@@ -72,6 +73,7 @@ export function ApplicationScreen({
   const stamp = app.appliedAt ? `Applied ${when(app.appliedAt)}` : `Queued ${when(app.createdAt)}`;
   return (
     <div className="scroll-thin h-full overflow-y-auto bg-white">
+      {app.status === "queued" || app.status === "applying" ? <LiveRefresh /> : null}
       <div className="mx-auto max-w-[1180px] px-6 py-4">
         <Link href="/applications" className="inline-flex items-center gap-2 text-[13.5px] font-medium text-[#2f2496] hover:underline">
           <ArrowLeft className="size-4" /> Back to Applications
@@ -241,9 +243,14 @@ export function ApplicationScreen({
                     </label>
                   ))}
                   <button type="submit" className="h-9 rounded-lg bg-primary px-4 text-[13px] font-medium text-white">
-                    Save answers &amp; retry
+                    Save answers &amp; submit
                   </button>
                 </form>
+              ) : app.status === "ready_for_review" || app.status === "failed" ? (
+                <div className="mt-5 flex items-center gap-3 rounded-lg bg-[#f4f2ff] p-4">
+                  <p className="text-[12.5px] text-[#3f3e55]">{app.status === "failed" ? "This run did not finish. Try again:" : "Filled and ready. Submit it now:"}</p>
+                  <SubmitNowButton id={app.id} label={app.status === "failed" ? "Retry" : "Submit now"} />
+                </div>
               ) : null}
             </section>
             <section className="space-y-5">
@@ -258,17 +265,6 @@ export function ApplicationScreen({
                     </div>
                   ))}
                 </dl>
-              </div>
-              <div className="rounded-xl border border-border p-5">
-                <h3 className="text-[15px] font-semibold">Proof screenshot</h3>
-                {app.hasProof ? (
-                  <a href={`/api/applications/${app.id}/proof`} target="_blank" rel="noreferrer">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={`/api/applications/${app.id}/proof`} alt="Application form proof" className="mt-3 max-h-[520px] w-full rounded-lg border border-border object-contain object-top" />
-                  </a>
-                ) : (
-                  <p className="mt-2 text-[13px] text-muted-foreground">A screenshot of the filled form is saved when the apply runs.</p>
-                )}
               </div>
             </section>
           </div>

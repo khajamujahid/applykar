@@ -142,6 +142,8 @@ export type AnswerRecord = {
   key: string;
   question: string;
   answer: string;
+  /** "auto_resume" when the bot drafted it from the resume. */
+  source?: string | null;
 };
 
 export type ScoredJob = {

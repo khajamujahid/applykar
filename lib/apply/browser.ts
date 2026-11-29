@@ -6,9 +6,13 @@ import { fileURLToPath } from "node:url";
 import type { Page } from "playwright";
 import type { AnswerRecord } from "@/lib/domain";
 import { matchOption } from "@/lib/profile/answer-catalog";
-import { planForm, type Applicant, type FormQuestion } from "@/lib/apply/plan";
+import { planForm, type Applicant, type AutoAnswerer, type FormQuestion } from "@/lib/apply/plan";
 import { assertApplyHost, type ApplySource } from "@/lib/apply/hosts";
 import { challengeResult } from "@/lib/apply/challenge";
+
+/** Text a career site shows only after a successful submit. Applied is set only when this appears. */
+export const CONFIRM_RE =
+  /application (has been |was )?(successfully )?(submitted|received|complete)|thank(s| you) for (applying|your application|submitting)|we('ve| have)? received your application|successfully (submitted|applied)|your application (is|was) (in|sent)|application sent/i;
 
 export type VerificationLookup = {
   getCode(employer: string): Promise<string | null>;
@@ -26,6 +30,8 @@ export type ApplyRequest = {
   submit: boolean;
   applicant?: Applicant;
   verification?: VerificationLookup;
+  /** Resume-based answers for new questions (see lib/profile/auto-answer). */
+  autoAnswer?: AutoAnswerer;
 };
 
 export type ApplyResult = {
@@ -36,6 +42,8 @@ export type ApplyResult = {
   proofNote: string | null;
   screenshotPath: string | null;
   error?: string;
+  /** Questions answered from the resume during this run (to save as "Auto from resume"). */
+  auto?: { key: string | null; question: string; answer: string }[];
 };
 
 
@@ -75,13 +83,26 @@ function cssEscape(value: string): string {
 }
 
 function controlLocator(page: Page, id: string) {
-  if (id.startsWith("#") || id.startsWith("[") || id.includes(" ")) return page.locator(id).first();
-  return page.locator(`#${cssEscape(id)}`).first();
+  const sel = id.startsWith("#") || id.startsWith("[") || id.includes(" ") ? id : `#${cssEscape(id)}`;
+  // Some UI kits (BambooHR Fabric) reuse the field id on a wrapper; prefer the actual form control.
+  if (/^#[^\s,>+~]+$/.test(sel)) return page.locator(`:is(input, textarea, select)${sel}`).or(page.locator(sel)).first();
+  return page.locator(sel).first();
 }
 
-async function fillControl(page: Page, id: string, value: string): Promise<void> {
+const GENERATED_ID = /FabricTextField-\d+|^#:r[0-9a-z]+:|^#mui-\d+/;
+
+async function fillControl(page: Page, id: string, value: string, label?: string): Promise<void> {
+  if (label && GENERATED_ID.test(id)) {
+    // Generated ids change on re-render (BambooHR); go straight to the field by its label.
+    const byLabel = page.getByLabel(label.replace(/\s*\*$/, ""), { exact: false }).first();
+    const tag = await byLabel.evaluate((node: Element) => node.tagName.toLowerCase(), undefined, { timeout: 1_500 }).catch(() => "");
+    if (tag === "input" || tag === "textarea") {
+      await byLabel.fill(value, { timeout: 2_000 }).catch(() => undefined);
+      if ((await byLabel.inputValue({ timeout: 1_000 }).catch(() => "")) === value) return;
+    }
+  }
   const control = controlLocator(page, id);
-  const tag = await control.evaluate((node: Element) => node.tagName.toLowerCase()).catch(() => "");
+  const tag = await control.evaluate((node: Element) => node.tagName.toLowerCase(), undefined, { timeout: 2_000 }).catch(() => "");
   if (!tag) return;
   if (tag === "select") {
     await control.selectOption({ label: value }).catch(() => undefined);
@@ -112,11 +133,22 @@ async function fillControl(page: Page, id: string, value: string): Promise<void>
     } else await control.press("Enter").catch(() => undefined);
     return;
   }
-  await control.fill(value).catch(() => undefined);
+  const dbg = (m: string) => process.env.APPLY_DEBUG && console.log(`  ${id} ${m}`);
+  const t1 = Date.now();
+  await control.fill(value).catch((e) => dbg(`fill err ${String(e).slice(0, 200)}`));
+  dbg(`fill ${Date.now() - t1}ms`);
   const current = await control.inputValue().catch(() => "");
+  if (current !== value && label) {
+    // Generated ids (BambooHR "FabricTextField-91") change on re-render; find the field by its label instead.
+    const byLabel = page.getByLabel(label.replace(/\s*\*$/, ""), { exact: false }).first();
+    if (await byLabel.fill(value, { timeout: 2_000 }).then(() => true).catch(() => false)) {
+      if ((await byLabel.inputValue({ timeout: 1_000 }).catch(() => "")) === value) { dbg("filled by label"); return; }
+    }
+  }
   if (current !== value) {
-    await control.click().catch(() => undefined);
-    await control.pressSequentially(value, { delay: 0 }).catch(() => undefined);
+    dbg(`value mismatch "${current}"`);
+    await control.click({ timeout: 2_000 }).catch(() => undefined);
+    await control.pressSequentially(value, { delay: 0, timeout: 4_000 }).catch(() => undefined);
   }
 }
 
@@ -126,12 +158,14 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     const flows = await import("@/lib/apply/ats-flows");
     return request.source === "workday" ? flows.applyWorkday(page, request) : flows.applyIcims(page, request);
   }
+  const T0 = Date.now();
+  const mark = (m: string) => process.env.APPLY_DEBUG && console.log(`@${Date.now() - T0}ms ${m}`);
   if (!options?.skipNavigation) {
     await page.goto(request.url, { waitUntil: "domcontentloaded", timeout: 45_000 });
     await page.locator("form label, form input").first().waitFor({ timeout: 12_000 }).catch(() => undefined);
     // React boards (Greenhouse, Ashby) re-render after hydration and wipe anything typed earlier.
-    await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => undefined);
-    await page.waitForTimeout(800).catch(() => undefined);
+    await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
+    await page.waitForTimeout(300).catch(() => undefined);
     // SmartRecruiters / Workable / BambooHR often show a posting first; open the apply form.
     const preview = await readQuestions(page, request.source);
     const hasIdentity = preview.some((question) => /email|first name|full name|^name\b/i.test(question.label));
@@ -140,16 +174,20 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
       if (await apply.count()) {
         // Stay in this tab so Cloudflare / session cookies from the posting page are kept.
         await page.evaluate(() => document.querySelectorAll("a[target]").forEach((a) => a.setAttribute("target", "_self")));
-        await Promise.all([
-          page.waitForURL(/oneclick|application|\/apply|login/i, { timeout: 15_000 }).catch(() => undefined),
-          apply.click({ force: true }),
-        ]).catch(() => undefined);
-        await page.locator("form label, form input, input[type='email'], input[type='text']").first().waitFor({ timeout: 20_000 }).catch(() => undefined);
-        await page.waitForTimeout(2000).catch(() => undefined);
+        await apply.click({ force: true }).catch(() => undefined);
+        // Done as soon as an identity field shows up (some boards change URL, some open the form in place).
+        await page
+          .locator("input[type='email'], input[name*='email' i], input[id*='email' i], input[name*='first' i], input[id*='firstName' i]")
+          .first()
+          .waitFor({ state: "visible", timeout: 20_000 })
+          .catch(() => undefined);
+        await page.waitForTimeout(500).catch(() => undefined);
       }
     }
   }
+  mark("form ready");
   const questions = await readQuestions(page, request.source);
+  mark(`read ${questions.length} questions`);
   if (questions.length === 0) {
     const text = (await page.locator("body").innerText().catch(() => "")).slice(0, 4000);
     const blocked = /403 error|request could not be satisfied|attention required|cf-error|access denied|sorry, you have been blocked/i.test(text);
@@ -157,19 +195,20 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     if (blocked) return challengeResult(null, "The career site blocked the application form (Cloudflare or bot check). Open the original job link to apply.");
     return { status: "failed", missing: [], proofNote: null, screenshotPath: null, error: closed ? "This job posting is closed or was removed by the employer." : "No application form was found." };
   }
-  const plan = planForm(questions, request.answers, request.applicant);
+  const plan = planForm(questions, request.answers, request.applicant, request.autoAnswer);
   const shotDir = path.join(os.tmpdir(), "applykar", "proofs");
   await mkdir(shotDir, { recursive: true });
-  const screenshotPath = path.join(shotDir, `${Date.now()}-${request.source}.png`);
+  const shotFile = path.join(shotDir, `${Date.now()}-${request.source}.png`);
+  const screenshotPath = process.env.APPLY_PROOF === "1" ? shotFile : null;
   // Keep the last good buffer in memory (and on disk) so a late tab close (BambooHR) does not lose the proof.
   // Prefer a viewport shot: fullPage often hangs or times out on long BambooHR forms.
   let proof: Buffer | null = null;
   const snap = async () => {
-    if (page.isClosed()) return;
+    if (process.env.APPLY_PROOF !== "1" || page.isClosed()) return;
     const save = async (buf: Buffer | null | undefined) => {
       if (!buf?.length) return false;
       proof = buf;
-      await writeFile(screenshotPath, buf);
+      await writeFile(shotFile, buf);
       return true;
     };
     try {
@@ -189,15 +228,23 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     await snap();
   };
   for (const answer of plan.answers) {
+    mark(`answer ${answer.kind} ${answer.label.slice(0, 30)}`);
     if (answer.kind === "choice") {
       const inputs = page.locator(answer.id);
       const count = await inputs.count();
       for (let index = 0; index < count; index += 1) {
         const input = inputs.nth(index);
-        const inputId = await input.getAttribute("id");
-        const forLabel = inputId ? (await page.locator(`label[for="${inputId}"]`).first().innerText().catch(() => "")) || "" : "";
-        // Lever/Recruitee wrap the radio in its label (no id); fall back to the wrapping label, then the value.
-        const wrapped = forLabel ? "" : await input.evaluate((node: Element) => node.closest("label")?.textContent ?? (node as HTMLInputElement).value ?? "").catch(() => "");
+        // One round-trip per option (a missing <label for> must not wait for the default timeout).
+        const optionLabel = await input
+          .evaluate((node: Element) => {
+            const el = node as HTMLInputElement;
+            const forLabel = el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent : null;
+            // Lever/Recruitee wrap the radio in its label (no id); fall back to the wrapping label, then the value.
+            return forLabel || el.closest("label")?.textContent || el.value || "";
+          }, undefined, { timeout: 1_500 })
+          .catch(() => "");
+        const forLabel = optionLabel;
+        const wrapped = "";
         const optionText = (forLabel || wrapped).replace(/\s+/g, " ").trim();
         if (optionText.toLowerCase() === answer.value.toLowerCase()) {
           const ok = await input.check({ force: true, timeout: 5_000 }).then(() => true).catch(() => false);
@@ -209,27 +256,52 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
       await snap();
       continue;
     }
-    await fillControl(page, answer.id, answer.value);
+    const tf = Date.now();
+    await fillControl(page, answer.id, answer.value, answer.label);
+    if (process.env.APPLY_DEBUG) console.log(`fill ${answer.label.slice(0, 40)} ${Date.now() - tf}ms`);
     await snap();
   }
+  mark("second pass");
   // Second pass: anything a late re-render cleared gets typed again.
-  await page.waitForTimeout(1_000).catch(() => undefined);
+  await page.waitForTimeout(400).catch(() => undefined);
   for (const answer of plan.answers) {
     if (answer.kind === "choice") continue;
-    const control = controlLocator(page, answer.id);
-    const tag = await control.evaluate((node: Element) => node.tagName.toLowerCase()).catch(() => "");
+    const control = GENERATED_ID.test(answer.id) ? page.getByLabel(answer.label.replace(/\s*\*$/, ""), { exact: false }).first() : controlLocator(page, answer.id);
+    const tag = await control.evaluate((node: Element) => node.tagName.toLowerCase(), undefined, { timeout: 1_500 }).catch(() => "");
     if (!tag || tag === "select") continue;
     if (await control.evaluate((node: Element) => node.getAttribute("role") === "combobox").catch(() => false)) continue;
     const current = await control.inputValue().catch(() => answer.value);
-    if (!current.trim()) await fillControl(page, answer.id, answer.value);
+    if (!current.trim()) await fillControl(page, answer.id, answer.value, answer.label);
   }
   await snap();
+  mark("filled");
   const filled = plan.answers.map((answer) => ({ question: answer.label, answer: answer.value }));
-  if (plan.resume && request.resumeFilePath) {
-    const file = page.locator("input[type='file']").first();
-    if ((await file.count()) > 0) {
-      await file.setInputFiles(request.resumeFilePath).catch(() => undefined);
-      filled.push({ question: "Resume", answer: path.basename(request.resumeFilePath) });
+  if (request.resumeFilePath && (await page.locator("input[type='file']").count()) > 0) {
+    // Pick the real resume field: id/name says resume/cv, else a PDF-accepting input that is not an
+    // "Autofill from resume" picker (Ashby) or a photo field (Workable).
+    const index = await page.evaluate(() => {
+      const inputs = Array.from(document.querySelectorAll<HTMLInputElement>("input[type='file']"));
+      for (let n = 0; n < inputs.length; n += 1) {
+        const i = inputs[n];
+        if (/resume|\bcv\b|curriculum/i.test(`${i.id} ${i.name} ${i.getAttribute("aria-label") ?? ""}`)) return n;
+      }
+      let fallback = -1;
+      for (let n = 0; n < inputs.length; n += 1) {
+        const i = inputs[n];
+        if (i.accept && !/pdf|\.doc/i.test(i.accept)) continue;
+        if (fallback < 0) fallback = n;
+        const around = (i.closest("[class*='field'], fieldset, section, div")?.textContent ?? "").toLowerCase();
+        if (!around.includes("autofill")) return n;
+      }
+      return fallback;
+    });
+    if (index >= 0) {
+      const file = page.locator("input[type='file']").nth(index);
+      const ok = await file.setInputFiles(request.resumeFilePath).then(() => true).catch(() => false);
+      if (ok) {
+        await page.waitForTimeout(800).catch(() => undefined);
+        filled.push({ question: "Resume", answer: path.basename(request.resumeFilePath) });
+      }
     }
   } else if (plan.resume && request.resumeText.trim()) {
     const directory = path.join(os.tmpdir(), "applykar", "resumes");
@@ -240,6 +312,7 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     const file = page.locator("input[type='file']").first();
     if ((await file.count()) > 0 && resumePath.endsWith(".txt")) await file.setInputFiles(resumePath);
   }
+  mark("resume");
   if (!plan.ready || !request.submit) {
     await shoot();
     const note = !plan.ready
@@ -251,9 +324,16 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     await shoot();
     return challengeResult(screenshotPath, undefined, filled);
   }
-  await page.locator("button[type='submit'], input[type='submit'], button:has-text('Submit application')").first().click();
-  await page.waitForTimeout(500);
-  await page.waitForTimeout(2500);
+  const submitBtn = page.locator("button[type='submit'], input[type='submit'], button:has-text('Submit application'), button:has-text('Submit Application'), button:has-text('Submit')").first();
+  await submitBtn.click({ timeout: 10_000 });
+  // Wait for the confirmation (or an inline error / code box) instead of a fixed sleep.
+  await page
+    .waitForFunction(
+      (re) => new RegExp(re, "i").test(document.body?.innerText ?? "") || !!document.querySelector("input[id^='security-input-'], input[name='code'], #verification_code, [aria-invalid='true']"),
+      CONFIRM_RE.source,
+      { timeout: 20_000 },
+    )
+    .catch(() => undefined);
   // Greenhouse emails an 8-character security code into split boxes (security-input-0..7).
   const splitCode = page.locator("input[id^='security-input-']");
   if ((await splitCode.count()) > 0 && request.verification) {
@@ -265,7 +345,7 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     const boxes = await splitCode.count();
     for (let index = 0; index < boxes && index < code.length; index += 1) await splitCode.nth(index).fill(code[index]);
     await page.locator("button[type='submit'], input[type='submit'], button:has-text('Submit application')").first().click();
-    await page.waitForTimeout(3000);
+    await page.waitForFunction((re) => new RegExp(re, "i").test(document.body?.innerText ?? ""), CONFIRM_RE.source, { timeout: 15_000 }).catch(() => undefined);
   }
   const codeField = page.locator("input[name='code'], #verification_code").first();
   if ((await codeField.count()) > 0 && request.verification) {
@@ -277,11 +357,11 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     }
     await codeField.fill(code);
     await page.locator("button[type='submit'], input[type='submit']").first().click();
-    await page.waitForTimeout(3000);
+    await page.waitForFunction((re) => new RegExp(re, "i").test(document.body?.innerText ?? ""), CONFIRM_RE.source, { timeout: 15_000 }).catch(() => undefined);
   }
   const after = await page.locator("body").innerText();
   await shoot();
-  if (/application submitted|thank you for applying|we received your application/i.test(after)) {
+  if (CONFIRM_RE.test(after)) {
     return { status: "applied", missing: [], proofNote: after.slice(0, 500), screenshotPath, answers: filled };
   }
   return { status: "failed", missing: [], proofNote: after.slice(0, 500), screenshotPath, error: "No confirmation appeared after submit." };

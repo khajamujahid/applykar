@@ -29,7 +29,12 @@ export type ApplyPlan = {
   answers: PlannedAnswer[];
   missing: string[];
   resume: boolean;
+  /** Answers drafted from the resume for questions with no saved answer (saved back as "Auto from resume"). */
+  auto: { key: string | null; question: string; answer: string }[];
 };
+
+/** Drafts an answer for an unknown question (resume-based); null = cannot answer honestly. */
+export type AutoAnswerer = (label: string, options: string[], kind: "text" | "choice") => string | null;
 
 function savedValue(answers: AnswerRecord[], key: string): string | null {
   const found = answers.find((answer) => answer.key === key);
@@ -62,9 +67,10 @@ export function answerFor(label: string, answers: AnswerRecord[], applicant?: Ap
 }
 
 /** Maps form labels to saved answers. Required unknowns are flagged and block submit. */
-export function planForm(questions: FormQuestion[], answers: AnswerRecord[], applicant?: Applicant): ApplyPlan {
+export function planForm(questions: FormQuestion[], answers: AnswerRecord[], applicant?: Applicant, auto?: AutoAnswerer): ApplyPlan {
   const planned: PlannedAnswer[] = [];
   const missing: string[] = [];
+  const drafted: ApplyPlan["auto"] = [];
   let resume = false;
 
   for (const question of questions) {
@@ -73,12 +79,14 @@ export function planForm(questions: FormQuestion[], answers: AnswerRecord[], app
       resume = true;
       continue;
     }
-    const raw = answerFor(label, answers, applicant).value;
-    if (!raw) {
-      if (question.required) missing.push(label);
-      continue;
+    const found = answerFor(label, answers, applicant);
+    const raw = found.value;
+    let matched = raw ? matchOption(raw, question.options) : null;
+    if (!matched && question.required && auto) {
+      const draft = auto(label, question.options, question.kind === "choice" ? "choice" : "text");
+      matched = draft ? matchOption(draft, question.options) : null;
+      if (matched) drafted.push({ key: found.key, question: label, answer: matched });
     }
-    const matched = matchOption(raw, question.options);
     if (!matched) {
       if (question.required) missing.push(label);
       continue;
@@ -91,5 +99,5 @@ export function planForm(questions: FormQuestion[], answers: AnswerRecord[], app
     });
   }
 
-  return { ready: missing.length === 0, answers: planned, missing, resume };
+  return { ready: missing.length === 0, answers: planned, missing, resume, auto: drafted };
 }

@@ -3,7 +3,7 @@
  * upload the tailored PDF -> submit only when Background auto-apply is ON (otherwise stop before submit) -> proof.
  * Runs inside a Vercel function (instant, serverless Chromium) and in the GitHub worker (backup / cron).
  */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { and, desc, eq, sql } from "drizzle-orm";
@@ -16,7 +16,9 @@ import { applyTarget } from "@/lib/apply/hosts";
 import { CAPTCHA_MISSING, isHumanChallenge } from "@/lib/apply/challenge";
 import { mailWaiter } from "@/lib/apply/mail-wait";
 import { OWNER_NAME } from "@/lib/profile/defaults";
-import { getAnswers, getProfile, rememberQuestions } from "@/lib/services/profiles";
+import { getAnswers, getProfile, rememberQuestions, saveAutoAnswers } from "@/lib/services/profiles";
+import { autoAnswer, totalYears, type AutoContext } from "@/lib/profile/auto-answer";
+import { parseResumeText, validateTailored } from "@/lib/resume/parse-text";
 import { tailorResume } from "@/lib/resume/tailor";
 import { resumePdf } from "@/lib/resume/pdf";
 import type { ResumeData } from "@/lib/resume/types";
@@ -60,12 +62,18 @@ export async function fullDescription(jobId: string): Promise<string> {
 }
 
 /** Queue an application instantly (status Queued). Returns the application id. */
-export async function queueApply(profileId: string, jobId: string): Promise<{ id: string; status: ApplicationStatus }> {
+/**
+ * Queue an application instantly (status Queued). `submit: true` records that the owner explicitly asked to apply
+ * (Apply button, "Save answers & submit", "Submit now"), so it is submitted even when Background auto-apply is off.
+ * Re-queues from Needs info / Ready / Failed / Withdrawn, and from Applying when that run died (>10 min old).
+ */
+export async function queueApply(profileId: string, jobId: string, options: { submit?: boolean } = {}): Promise<{ id: string; status: ApplicationStatus }> {
   const db = getDb();
   const existing = await db.select().from(applications).where(and(eq(applications.profileId, profileId), eq(applications.jobId, jobId))).limit(1);
   const current = existing[0];
-  if (current && !["failed", "ready_for_review", "withdrawn"].includes(current.status) && current.status !== "queued")
-    return { id: current.id, status: current.status };
+  const staleApplying = current?.status === "applying" && Date.now() - new Date(current.updatedAt).getTime() > 10 * 60_000;
+  if (current && ["applied", "interview", "offer", "rejected"].includes(current.status)) return { id: current.id, status: current.status };
+  if (current && current.status === "applying" && !staleApplying) return { id: current.id, status: current.status };
   const job = (await db.select().from(jobs).where(eq(jobs.id, jobId)).limit(1))[0];
   if (!job) throw new Error("Job not found");
   const snapshot = {
@@ -79,6 +87,7 @@ export async function queueApply(profileId: string, jobId: string): Promise<{ id
     salaryInterval: job.salaryInterval,
     postedAt: job.postedAt?.toISOString() ?? null,
     source: job.source,
+    submit: Boolean(options.submit || (current?.jobSnapshot as { submit?: boolean } | null)?.submit),
   };
   const event: AppEvent = { at: now(), kind: "queued", text: "Queued for background apply" };
   const rows = await db
@@ -125,8 +134,9 @@ export async function tailorForApplication(
   browser?: Browser,
 ): Promise<{ pdf: Buffer; filename: string; score: number } | null> {
   const db = getDb();
-  const profileRow = (await db.select({ resumeData: profiles.resumeData }).from(profiles).where(eq(profiles.id, app.profileId)).limit(1))[0];
-  const base = profileRow?.resumeData as ResumeData | null;
+  const profileRow = (await db.select({ resumeData: profiles.resumeData, resumeText: profiles.resumeText }).from(profiles).where(eq(profiles.id, app.profileId)).limit(1))[0];
+  const stored = profileRow?.resumeData as ResumeData | null;
+  const base = stored?.personalInformation ? stored : parseResumeText(profileRow?.resumeText ?? "");
   if (!base?.personalInformation) return null;
   const job = (await db.select().from(jobs).where(eq(jobs.id, app.jobId)).limit(1))[0];
   if (!job) return null;
@@ -159,20 +169,80 @@ export async function latestTailored(applicationId: string) {
   return rows[0] ?? null;
 }
 
+/** Resume to upload: tailored (validated) PDF -> original uploaded file -> the parsed resume rendered untailored. */
+async function resumeForApplication(app: { id: string; profileId: string; jobId: string }, browser: Browser, base: ResumeData | null) {
+  const db = getDb();
+  const row = (await db.select({ resumeFile: profiles.resumeFile, resumeFilename: profiles.resumeFilename }).from(profiles).where(eq(profiles.id, app.profileId)).limit(1))[0];
+  const p = base?.personalInformation;
+  const filename = `${[p?.firstName, p?.lastName].filter(Boolean).join("_").replace(/[^\w-]+/g, "") || "Resume"}_Resume.pdf`;
+  if (base) {
+    try {
+      const job = (await db.select().from(jobs).where(eq(jobs.id, app.jobId)).limit(1))[0];
+      if (job) {
+        const description = await fullDescription(app.jobId);
+        const tailored = await tailorResume(base, { title: job.title, companyName: job.companyName, description, skillTags: job.skillTags });
+        const problem = validateTailored(base, tailored.data);
+        if (!problem) {
+          const pdf = await resumePdf(tailored.data, browser);
+          const text = pdf.length > 2000 && pdf.subarray(0, 5).toString() === "%PDF-";
+          if (text) {
+            await db.insert(tailoredResumes).values({
+              profileId: app.profileId,
+              jobId: app.jobId,
+              applicationId: app.id,
+              data: tailored.data,
+              changes: tailored.changes,
+              keywords: tailored.matched,
+              matchScore: tailored.matchScore,
+              engine: tailored.engine,
+              pdf,
+            });
+            return { pdf, filename, note: `Tailored resume ready (match ${tailored.matchScore}%)` };
+          }
+        }
+        await addEvent(app.id, "tailor_fallback", `Tailored resume rejected (${problem ?? "bad PDF"}); using your original resume`);
+      }
+    } catch (error) {
+      await addEvent(app.id, "tailor_fallback", `Tailoring failed (${error instanceof Error ? error.message.slice(0, 80) : "error"}); using your original resume`);
+    }
+  }
+  if (row?.resumeFile?.length) return { pdf: Buffer.from(row.resumeFile), filename: row.resumeFilename || filename, note: "Using your uploaded resume" };
+  if (base) return { pdf: await resumePdf(base, browser), filename, note: "Using your resume (not tailored)" };
+  return null;
+}
+
+/** Skip images, media, fonts and trackers while filling forms (captcha providers are never blocked). */
+export async function trimPage(page: import("playwright-core").Page) {
+  // A missing control should cost seconds, not Playwright's 30s default per action.
+  page.setDefaultTimeout(6_000);
+  await page.route("**/*", (route) => {
+    const req = route.request();
+    const url = req.url();
+    if (/hcaptcha|recaptcha|turnstile|challenges\.cloudflare/i.test(url)) return route.continue();
+    if (["image", "media", "font"].includes(req.resourceType())) return route.abort();
+    if (/google-analytics|googletagmanager|doubleclick|facebook\.net|hotjar|segment\.(io|com)|fullstory|clarity\.ms|linkedin\.com\/px|bat\.bing|intercom|drift\.com|optimizely|newrelic|nr-data/i.test(url)) return route.abort();
+    return route.continue();
+  });
+}
+
 /** Run one claimed application end to end. Never throws. */
-export async function processApplication(app: { id: string; profileId: string; jobId: string }, launch: () => Promise<Browser>): Promise<ApplicationStatus> {
+export async function processApplication(
+  app: { id: string; profileId: string; jobId: string },
+  launch: () => Promise<Browser>,
+  shared?: Browser,
+): Promise<ApplicationStatus> {
   let browser: Browser | null = null;
+  const t0 = Date.now();
+  const secs = () => `${((Date.now() - t0) / 1000).toFixed(1)}s`;
   try {
     const settings = await getSettings();
-    let submit = Boolean(settings?.autoApply) && process.env.APPLY_SUBMIT !== "0";
+    const appRow = (await getDb().select({ jobSnapshot: applications.jobSnapshot }).from(applications).where(eq(applications.id, app.id)).limit(1))[0];
+    const asked = Boolean((appRow?.jobSnapshot as { submit?: boolean } | null)?.submit);
+    let submit = (Boolean(settings?.autoApply) || asked) && process.env.APPLY_SUBMIT !== "0";
     if (submit && (await appliedToday()) >= (settings?.dailyLimit ?? 50)) {
       submit = false;
       await addEvent(app.id, "limit", "Daily apply limit reached; the form is filled and held for review instead of submitted");
     }
-    await addEvent(app.id, "applying", "Started: tailoring resume to the job description");
-    browser = await launch();
-    const tailored = await tailorForApplication(app, browser);
-    await addEvent(app.id, "tailored", tailored ? `Tailored resume ready (match ${tailored.score}%)` : "No structured resume on this profile; using the uploaded resume");
     const job = (await getDb().select().from(jobs).where(eq(jobs.id, app.jobId)).limit(1))[0];
     const target = job ? applyTarget(job) : null;
     const source = target?.source ?? null;
@@ -184,70 +254,93 @@ export async function processApplication(app: { id: string; profileId: string; j
       return "needs_info";
     }
     const email = ownerEmail(settings?.email);
-    const profile = await getProfile(app.profileId, email);
-    const answers = await getAnswers(app.profileId);
-    let resumeFilePath: string | null = null;
-    if (tailored) {
-      const dir = path.join(os.tmpdir(), "applykar", app.id);
-      await mkdir(dir, { recursive: true });
-      resumeFilePath = path.join(dir, tailored.filename);
-      await writeFile(resumeFilePath, tailored.pdf);
-    }
-    await addEvent(app.id, "form", `Opening the ${source} application form`);
-    const page = await browser.newPage({ viewport: { width: 1280, height: 1600 } });
-    const { applyOnPage } = await import("@/lib/apply/browser");
-    const result = await applyOnPage(page as never, {
-      url: target.url,
-      source,
-      employer: job.companyName,
-      answers,
-      resumeText: profile?.resumeText ?? "",
-      resumeFilename: profile?.resumeFilename ?? null,
-      resumeFilePath,
-      applicant: { name: OWNER_NAME, email, yearsExperience: profile?.yearsExperience ?? null },
-      submit,
-      verification: mailWaiter(app.profileId, new Date()),
-    });
-    const proof = result.screenshotPath ? await readFile(result.screenshotPath).catch(() => null) : null;
-    const common = { answers: result.answers ?? [], proofPng: proof, proofNote: result.proofNote?.slice(0, 2000) ?? null };
-    if (result.status === "applied") {
-      await addEvent(app.id, "applied", "Application submitted; confirmation captured", { ...common, status: "applied", appliedAt: new Date(), missing: [] });
-      return "applied";
-    }
-    if (result.status === "ready") {
-      await addEvent(app.id, "ready", "Form filled with your answers and tailored resume. Stopped before submit (Background auto-apply is off).", {
-        ...common,
-        status: "ready_for_review",
-        missing: [],
+    const [profile, answers] = await Promise.all([getProfile(app.profileId, email), getAnswers(app.profileId)]);
+    const profileRow = (await getDb().select({ resumeData: profiles.resumeData }).from(profiles).where(eq(profiles.id, app.profileId)).limit(1))[0];
+    const resumeText = profile?.resumeText ?? "";
+    const base = (profileRow?.resumeData as ResumeData | null)?.personalInformation ? (profileRow!.resumeData as ResumeData) : parseResumeText(resumeText);
+    const ctx: AutoContext = { resumeText, resume: base, job: { title: job.title, companyName: job.companyName } };
+    browser = shared ?? (await launch());
+    const context = await browser.newContext({ viewport: { width: 1280, height: 1600 } });
+    try {
+      // Tailor the resume while the application form loads (both in the same browser).
+      const page = await context.newPage();
+      await trimPage(page as never);
+      const resumeP = resumeForApplication(app, browser, base);
+      await addEvent(app.id, "applying", submit ? "Submitting: tailoring your resume and filling the form" : "Filling the form (Background auto-apply is off; it will stop before submit)");
+      const resume = await resumeP;
+      let resumeFilePath: string | null = null;
+      if (resume) {
+        const dir = path.join(os.tmpdir(), "applykar", app.id);
+        await mkdir(dir, { recursive: true });
+        resumeFilePath = path.join(dir, resume.filename.replace(/[^\w.-]+/g, "_"));
+        await writeFile(resumeFilePath, resume.pdf);
+        await addEvent(app.id, "tailored", `${resume.note} (${secs()})`);
+      }
+      const drafts: { label: string; answer: string }[] = [];
+      const { applyOnPage } = await import("@/lib/apply/browser");
+      const result = await applyOnPage(page as never, {
+        url: target.url,
+        source,
+        employer: job.companyName,
+        answers,
+        resumeText,
+        resumeFilename: profile?.resumeFilename ?? null,
+        resumeFilePath,
+        applicant: { name: OWNER_NAME, email, yearsExperience: totalYears(ctx) ?? profile?.yearsExperience ?? null },
+        submit,
+        verification: mailWaiter(app.profileId, new Date()),
+        autoAnswer: (label, options, kind) => {
+          const value = autoAnswer(label, options, ctx, kind);
+          if (value) drafts.push({ label, answer: value });
+          return value;
+        },
       });
-      return "ready_for_review";
+      if (drafts.length) {
+        const n = await saveAutoAnswers(app.profileId, drafts).catch(() => 0);
+        if (n) await addEvent(app.id, "auto_answers", `Answered ${n} new question${n > 1 ? "s" : ""} from your resume (saved as "Auto from resume" in Profiles)`).catch(() => undefined);
+      }
+      const common = { answers: result.answers ?? [], proofPng: null, proofNote: result.proofNote?.slice(0, 2000) ?? null };
+      if (result.status === "applied") {
+        await addEvent(app.id, "applied", `Submitted. The career site confirmed the application (${secs()})`, { ...common, status: "applied", appliedAt: new Date(), missing: [] });
+        return "applied";
+      }
+      if (result.status === "ready") {
+        await addEvent(app.id, "ready", `Form filled with your answers and tailored resume. Stopped before submit because Background auto-apply is off (${secs()}). Use Submit now.`, {
+          ...common,
+          status: "ready_for_review",
+          missing: [],
+        });
+        return "ready_for_review";
+      }
+      if (isHumanChallenge(result.error, result.proofNote, result.missing)) {
+        await addEvent(app.id, "needs_info", "Needs you: captcha. Open the job and finish it yourself. Applykar will not bypass it.", {
+          ...common,
+          status: "needs_info",
+          missing: [CAPTCHA_MISSING],
+          proofNote: result.proofNote ?? "Needs you: captcha. Open the job and finish it yourself. Applykar will not bypass it.",
+        });
+        return "needs_info";
+      }
+      if (result.status === "skipped" && result.missing.length) {
+        const saved = await rememberQuestions(app.profileId, result.missing).catch(() => 0);
+        if (saved) await addEvent(app.id, "saved_questions", `Added ${saved} new question${saved > 1 ? "s" : ""} to your saved answers (Profiles) to fill once`).catch(() => undefined);
+        await addEvent(app.id, "needs_info", `Needs ${result.missing.length} answer${result.missing.length > 1 ? "s" : ""} your resume can't answer`, {
+          ...common,
+          status: "needs_info",
+          missing: result.missing.slice(0, 20),
+        });
+        return "needs_info";
+      }
+      await addEvent(app.id, "failed", `${(result.error ?? "The form could not be completed").slice(0, 200)} (${secs()})`, { ...common, status: "failed", missing: result.missing.slice(0, 20) });
+      return "failed";
+    } finally {
+      await context.close().catch(() => undefined);
     }
-    if (isHumanChallenge(result.error, result.proofNote, result.missing)) {
-      await addEvent(app.id, "needs_info", "Needs you: captcha. Open the job and finish it yourself. Applykar will not bypass it.", {
-        ...common,
-        status: "needs_info",
-        missing: [CAPTCHA_MISSING],
-        proofNote: result.proofNote ?? "Needs you: captcha. Open the job and finish it yourself. Applykar will not bypass it.",
-      });
-      return "needs_info";
-    }
-    if (result.status === "skipped" && result.missing.length) {
-      const saved = await rememberQuestions(app.profileId, result.missing).catch(() => 0);
-      if (saved) await addEvent(app.id, "saved_questions", `Added ${saved} new question${saved > 1 ? "s" : ""} to your saved answers (Profiles) to fill once`).catch(() => undefined);
-      await addEvent(app.id, "needs_info", `Needs ${result.missing.length} answer${result.missing.length > 1 ? "s" : ""} before it can be submitted`, {
-        ...common,
-        status: "needs_info",
-        missing: result.missing.slice(0, 20),
-      });
-      return "needs_info";
-    }
-    await addEvent(app.id, "failed", result.error ?? "The form could not be completed", { ...common, status: "failed", missing: result.missing.slice(0, 20) });
-    return "failed";
   } catch (error) {
-    await addEvent(app.id, "failed", error instanceof Error ? error.message.slice(0, 300) : "Apply failed", { status: "failed" }).catch(() => undefined);
+    await addEvent(app.id, "failed", error instanceof Error ? error.message.slice(0, 200) : "Apply failed", { status: "failed" }).catch(() => undefined);
     return "failed";
   } finally {
-    await browser?.close().catch(() => undefined);
+    if (!shared) await browser?.close().catch(() => undefined);
   }
 }
 
@@ -258,23 +351,39 @@ export async function appliedToday(): Promise<number> {
   return Number(list[0]?.n ?? 0);
 }
 
-/** Work the queue for up to `budgetMs`; if jobs remain, hand off to a fresh function run (each run is time-boxed). */
-export async function drainQueue(launch: Parameters<typeof processApplication>[1], options: { ids?: string[]; budgetMs?: number; origin?: string } = {}): Promise<number> {
+/** Work the queue for up to `budgetMs` with N parallel tabs in one browser; if jobs remain, hand off to a fresh run. */
+export async function drainQueue(
+  launch: () => Promise<Browser>,
+  options: { ids?: string[]; budgetMs?: number; origin?: string; concurrency?: number } = {},
+): Promise<number> {
   const started = Date.now();
   const budget = options.budgetMs ?? 230_000;
+  const lanes = Math.max(1, Math.min(8, options.concurrency ?? Number(process.env.APPLY_CONCURRENCY || 3)));
   let processed = 0;
   await failStuckApplications().catch(() => undefined);
   const ids = options.ids ? [...options.ids] : null;
-  while (Date.now() - started < budget) {
-    const nextId = ids ? ids.shift() : undefined;
-    if (ids && nextId === undefined) break;
-    const [claimed] = await claimQueued(1, nextId);
-    if (!claimed) {
-      if (ids) continue;
-      break;
+  let browser: Browser | null = null;
+  const shared = async () => (browser ??= await launch());
+  const lane = async () => {
+    while (Date.now() - started < budget) {
+      let claimed: { id: string; profileId: string; jobId: string } | undefined;
+      if (ids) {
+        const nextId = ids.shift();
+        if (nextId === undefined) return;
+        [claimed] = await claimQueued(1, nextId);
+        if (!claimed) continue;
+      } else {
+        [claimed] = await claimQueued(1);
+        if (!claimed) return;
+      }
+      await processApplication(claimed, launch, await shared());
+      processed += 1;
     }
-    await processApplication(claimed, launch);
-    processed += 1;
+  };
+  try {
+    await Promise.all(Array.from({ length: lanes }, () => lane()));
+  } finally {
+    await (browser as Browser | null)?.close().catch(() => undefined);
   }
   const remaining = await getDb().execute(sql`SELECT 1 FROM applications WHERE status = 'queued' LIMIT 1`);
   const rows = "rows" in remaining ? remaining.rows : remaining;

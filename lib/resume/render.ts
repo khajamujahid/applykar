@@ -1,12 +1,12 @@
 /**
- * Renders a resume as HTML that matches Tsenta's PDF layout exactly (measured from a Tsenta PDF):
- * US Letter, 0.25in top/bottom and 0.5in side margins, Arial (Liberation Sans in Chromium on Linux), black only.
- * Name 17pt bold centred; headline 9pt centred; contact 7.5pt centred, " | " separated, links underlined;
- * section headings 9.5pt bold caps with a 0.75pt rule; body 9pt, 9.75pt leading; bullets "•" 14pt bold with an
- * 11.9pt hanging indent; dates right-aligned. Order: Summary, Education, Skills, Work Experience, Projects,
- * Certifications & Achievements.
+ * Renders a resume as HTML matching Khaja's resume template (resume-format-template.pdf, measured with pdfminer):
+ * US Letter, 0.5in margins all round, Carlito (embedded). Name 18.5pt bold centred; one contact line 9pt centred,
+ * " | " separated, links underlined; section headings 11pt bold small caps with a 0.75pt rule; body 10.5pt on 13.5pt
+ * leading; job title bold left + dates right, company italic on the next line; "•" bullets with a hanging indent.
+ * Order: Professional Summary, Work Experience, Skills, Education, Projects, Certifications & Achievements.
  */
 import type { ResumeData } from "@/lib/resume/types";
+import { CARLITO } from "@/lib/resume/fonts-carlito";
 
 const esc = (value: string) =>
   value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -58,15 +58,16 @@ export function renderResumeHtml(resume: ResumeData, options: RenderOptions = {}
     .filter(Boolean);
   if (summary.length && !hidden.has("summary"))
     sections.push(section("Professional Summary", summary.map((line) => `<p class="item">${text(line)}</p>`).join("")));
-  if (resume.education.length && !hidden.has("education"))
+  if (resume.workExperience.length && !hidden.has("experience"))
     sections.push(
       section(
-        "Education",
-        resume.education
+        "Work Experience",
+        resume.workExperience
           .map(
-            (e) =>
-              `<div class="entry"><div class="row"><b>${esc(e.university)}</b><span>${dates(e.startDate, e.endDate)}</span></div>` +
-              `<div>${esc(e.degree)}${e.major ? `, <i>${esc(e.major)}</i>` : ""}</div></div>`,
+            (w) =>
+              `<div class="entry"><div class="row"><b>${esc(w.role)}</b><span>${dates(w.startDate, w.endDate)}</span></div><div class="co"><i>${esc(w.company)}</i></div>` +
+              bullets(w.responsibilities, text) +
+              `</div>`,
           )
           .join(""),
       ),
@@ -81,16 +82,15 @@ export function renderResumeHtml(resume: ResumeData, options: RenderOptions = {}
           .join(""),
       ),
     );
-  if (resume.workExperience.length && !hidden.has("experience"))
+  if (resume.education.length && !hidden.has("education"))
     sections.push(
       section(
-        "Work Experience",
-        resume.workExperience
+        "Education",
+        resume.education
           .map(
-            (w) =>
-              `<div class="entry"><div class="row"><span><b>${esc(w.company)} |</b> ${esc(w.role)}</span><span>${dates(w.startDate, w.endDate)}</span></div>` +
-              bullets(w.responsibilities, text) +
-              `</div>`,
+            (e) =>
+              `<div class="entry"><div><b>${esc(e.university)}</b></div>` +
+              `<div class="row"><i>${esc(e.degree)}${e.major ? `, ${esc(e.major)}` : ""}</i><i>${dates(e.startDate, e.endDate)}</i></div></div>`,
           )
           .join(""),
       ),
@@ -120,10 +120,10 @@ export function renderResumeHtml(resume: ResumeData, options: RenderOptions = {}
       ),
     );
 
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Resume - ${esc(name)}</title><style>${CSS}${
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Resume - ${esc(name)}</title><style>${FONT_FACES}${CSS}${
     options.screen ? SCREEN_CSS : ""
   }</style></head><body><main class="page">
-<header><h1>${esc(name)}</h1>${p.title ? `<div class="headline">${esc(p.title)}</div>` : ""}<div class="contact">${contact
+<header><h1>${esc(name)}</h1><div class="contact">${contact
     .map((item, i) => `<span class="ci">${item}${i < contact.length - 1 ? '<span class="sep"> |</span>' : ""}</span>`)
     .join(" ")}</div></header>
 ${sections.join("\n")}
@@ -131,7 +131,7 @@ ${sections.join("\n")}
 }
 
 function section(title: string, body: string): string {
-  return `<section class="${title === "Education" ? "edu" : ""}"><h2>${esc(title.toUpperCase())}</h2>${body}</section>`;
+  return `<section class="${title === "Education" ? "edu" : title.startsWith("Certifications") ? "certs" : title === "Projects" ? "proj" : ""}"><h2>${esc(title)}</h2>${body}</section>`;
 }
 
 function bullets(items: string[], text: (value: string) => string): string {
@@ -139,35 +139,41 @@ function bullets(items: string[], text: (value: string) => string): string {
   return list.length ? `<ul>${list.map((item) => `<li>${text(item)}</li>`).join("")}</ul>` : "";
 }
 
+const FONT_FACES = ["Regular", "Bold", "Italic"]
+  .map((style) => `@font-face{font-family:"Carlito";src:url(data:font/ttf;base64,${CARLITO[style]}) format("truetype");font-weight:${style === "Bold" ? 700 : 400};font-style:${style === "Italic" ? "italic" : "normal"};}`)
+  .join("");
+
 const CSS = `
-@page { size: Letter; margin: 0.25in 0.5in; }
+@page { size: Letter; margin: 0.5in; }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-body { font-family: Arial, "Liberation Sans", Helvetica, sans-serif; font-size: 9pt; line-height: 9.89pt; color: #000; background: #fff; }
-a { color: #000; text-decoration: underline; text-decoration-thickness: 0.75pt; text-underline-offset: 1.5pt; }
-header { text-align: center; margin-bottom: -1.8pt; }
-h1 { font-size: 17pt; line-height: 12.4pt; font-weight: 700; margin-bottom: 9.5pt; }
-.headline { font-size: 9pt; line-height: 11pt; margin-bottom: 3.9pt; }
-.contact { font-size: 7.5pt; line-height: 12pt; padding: 0 70pt; }
+body { font-family: "Carlito", Calibri, sans-serif; font-size: 10.5pt; line-height: 13.5pt; color: #000; background: #fff; }
+a { color: #000; text-decoration: underline; text-decoration-thickness: 0.7pt; text-underline-offset: 1.5pt; }
+header { text-align: center; margin-bottom: -4.6pt; }
+h1 { font-size: 18.5pt; line-height: 16pt; font-weight: 700; margin-bottom: 6.1pt; }
+.contact { font-size: 9pt; line-height: 13.5pt; padding: 0 30pt; }
 .contact .ci { white-space: nowrap; }
-section { margin-top: 6.25pt; }
-h2 { font-size: 9.5pt; line-height: 11pt; font-weight: 700; padding-bottom: 3.6pt; border-bottom: 0.75pt solid #000; margin-bottom: 5.9pt; }
-section.edu .entry:first-of-type { margin-top: -1.6pt; }
-p.skill { margin-bottom: 2.05pt; }
-.entry { margin-bottom: 0; }
-.entry + .entry { margin-top: 2.1pt; }
-.entry ul { margin-top: 2.1pt; }
+section { margin-top: 10.5pt; }
+h2 { font-size: 11pt; line-height: 12pt; font-weight: 700; font-variant: small-caps; padding-bottom: 3pt; border-bottom: 0.75pt solid #000; margin-bottom: 7pt; }
+p.skill { margin-bottom: 2pt; }
+.entry + .entry { margin-top: 5pt; }
+h2 + .entry { margin-top: -0.8pt; }
+h2 { break-after: avoid; }
+section.edu .entry, section.proj .entry, li { break-inside: avoid; }
+.row, .co { break-after: avoid; }
+.entry ul { margin-top: -0.3pt; }
+section.certs li { margin-bottom: 0; }
 .row { display: flex; justify-content: space-between; gap: 12pt; }
-.row > span:last-child { white-space: nowrap; }
+.row > :last-child { white-space: nowrap; }
 ul { list-style: none; }
-li { position: relative; padding-left: 11.9pt; }
-li::before { content: "\\2022"; position: absolute; left: 0; top: -1.1pt; font-size: 14pt; font-weight: 700; line-height: 12pt; }
+li { position: relative; padding-left: 12.7pt; margin-bottom: 2.2pt; }
+li::before { content: "\\2022"; position: absolute; left: 5pt; top: 0; font-family: "Liberation Sans", Arial, sans-serif; font-weight: 700; }
 mark { background: transparent; color: inherit; }
 `;
 
 /** In-app preview: page-like card and visible keyword highlights. */
 const SCREEN_CSS = `
 body { background: transparent; }
-.page { width: 8.5in; min-height: 11in; padding: 0.25in 0.5in; margin: 0 auto; background: #fff; }
+.page { width: 8.5in; min-height: 11in; padding: 0.5in; margin: 0 auto; background: #fff; }
 mark { background: #ede9fe; color: #3b1fa8; border-radius: 2px; padding: 0 1px; }
 `;

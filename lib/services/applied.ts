@@ -15,6 +15,7 @@ export type AppliedRow = {
   locationRaw: string | null;
   missing: string[];
   hasProof: boolean;
+  hasTailored: boolean;
   appliedAt: string | null;
   updatedAt: string;
   createdAt: string;
@@ -28,6 +29,7 @@ const columns = {
   status: applications.status,
   missing: applications.missing,
   hasProof: sql<boolean>`${applications.proofPng} IS NOT NULL`,
+  hasTailored: sql<boolean>`EXISTS (SELECT 1 FROM tailored_resumes t WHERE t.application_id = ${applications.id})`,
   appliedAt: applications.appliedAt,
   updatedAt: applications.updatedAt,
   createdAt: applications.createdAt,
@@ -52,18 +54,29 @@ function toRow(r: { [K in keyof typeof columns]: unknown }): AppliedRow {
     locationRaw: (r.locationRaw as string | null) ?? snap.locationRaw ?? null,
     missing: (r.missing as string[]) ?? [],
     hasProof: Boolean(r.hasProof),
+    hasTailored: Boolean(r.hasTailored),
     appliedAt: r.appliedAt ? (r.appliedAt as Date).toISOString() : null,
     updatedAt: (r.updatedAt as Date).toISOString(),
     createdAt: (r.createdAt as Date).toISOString(),
   };
 }
 
-export async function listApplied(profileId: string): Promise<AppliedRow[]> {
+/** All applications for a profile; `query` filters by company name or job title (case-insensitive, in SQL). */
+export async function listApplied(profileId: string, query?: string): Promise<AppliedRow[]> {
+  const q = query?.trim().slice(0, 100);
+  const like = q ? `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
   const rows = await getDb()
     .select(columns)
     .from(applications)
     .leftJoin(jobs, eq(jobs.id, applications.jobId))
-    .where(eq(applications.profileId, profileId))
+    .where(
+      like
+        ? and(
+            eq(applications.profileId, profileId),
+            sql`(coalesce(${jobs.companyName}, ${applications.jobSnapshot}->>'companyName', '') ILIKE ${like} OR coalesce(${jobs.title}, ${applications.jobSnapshot}->>'title', '') ILIKE ${like})`,
+          )
+        : eq(applications.profileId, profileId),
+    )
     .orderBy(desc(applications.updatedAt))
     .limit(500);
   return rows.map(toRow);
