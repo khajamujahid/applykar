@@ -101,7 +101,7 @@
     { key: "state_region", pattern: /^(home |current |residential )?state\b|state\/province|province|^region$|state of residence|\bhome state\b|what state|which (u\.?s\.?|us) state/i },
     { key: "postal_code", pattern: /postal|\bzip\b/i },
     { key: "country", pattern: /^country$|country of residence|^country \(|current country|country where you (currently )?(reside|live)|country (you|do you) (currently )?(reside|live)|^country\/region$/i },
-    { key: "linkedin", pattern: /linked ?in/i },
+    { key: "linkedin", pattern: /linked ?in|link to your social media|social media (profile|link|url)|social (profile|network) (link|url)/i },
     { key: "github", pattern: /git ?hub/i },
     { key: "portfolio", pattern: /portfolio|personal (web)?site|^website|website url|\bblog\b|other (website|link|url)/i },
   ];
