@@ -362,8 +362,9 @@ export async function drainQueue(
   let processed = 0;
   await failStuckApplications().catch(() => undefined);
   const ids = options.ids ? [...options.ids] : null;
-  let browser: Browser | null = null;
-  const shared = async () => (browser ??= await launch());
+  // One browser for all lanes; memoise the promise so parallel lanes never launch (and unpack) Chromium twice.
+  let browserP: Promise<Browser> | null = null;
+  const shared = () => (browserP ??= launch());
   const lane = async () => {
     while (Date.now() - started < budget) {
       let claimed: { id: string; profileId: string; jobId: string } | undefined;
@@ -376,14 +377,20 @@ export async function drainQueue(
         [claimed] = await claimQueued(1);
         if (!claimed) return;
       }
-      await processApplication(claimed, launch, await shared());
+      const browser = await shared().catch(async (error: unknown) => {
+        await addEvent(claimed!.id, "failed", `Could not start the browser (${error instanceof Error ? error.message.slice(0, 80) : "error"}). Use Retry.`, { status: "failed" }).catch(() => undefined);
+        browserP = null;
+        return null;
+      });
+      if (!browser) continue;
+      await processApplication(claimed, launch, browser);
       processed += 1;
     }
   };
   try {
     await Promise.all(Array.from({ length: lanes }, () => lane()));
   } finally {
-    await (browser as Browser | null)?.close().catch(() => undefined);
+    if (browserP) await (await (browserP as Promise<Browser>).catch(() => null))?.close().catch(() => undefined);
   }
   const remaining = await getDb().execute(sql`SELECT 1 FROM applications WHERE status = 'queued' LIMIT 1`);
   const rows = "rows" in remaining ? remaining.rows : remaining;
