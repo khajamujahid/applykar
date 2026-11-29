@@ -118,9 +118,16 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
   }))];
 
   const current = ctx.resume?.workExperience?.[0];
-  if (/(current|previous|most recent|present) (or (current|previous) )?(employer|company)/i.test(q)) return current?.company ? pick(current.company) : null;
+  if (/reason(s)? for leaving|why (are|did) you (leav|look)/i.test(q) && !options.length) return "Looking for a role where I can take on new challenges and keep growing while contributing my experience.";
+  if (/^references?\b/i.test(q) && !options.length) return "Available upon request.";
+  if (/what attracted you|why (do you want|are you interested|would you like) to (work|join)|why (this|our) (role|position|company)|why are you interested in (this|the|our)/i.test(q) && !options.length) {
+    const ex = bestBullets(q, ctx, 1)[0];
+    const skills = found.slice(0, 3).join(", ");
+    return `The role lines up closely with my background${skills ? ` in ${skills}` : ""}${ex ? `: as ${/^[aeiou]/i.test(ex.role) ? "an" : "a"} ${ex.role} at ${ex.company}, I ${sentence(ex.text)}` : ""}. I'm excited to bring that experience to the team and keep growing with it.`.slice(0, 1200);
+  }
+  if (/(current|previous|most recent|present) (or (current|previous) )?(employer|company)/i.test(q) && !/reason|why|leav/i.test(q)) return current?.company ? pick(current.company) : null;
   if (/(current|previous|most recent|present) (or (current|previous) )?(job )?(title|position|role)/i.test(q)) return current?.role ? pick(current.role) : null;
-  if (/\breferr?(ed|al)?\b.*\byou\b|\bwho referred\b|referred by|employee referral/i.test(q)) return options.length ? pick("No") : yesNoStart(q) ? "No" : null;
+  if (/\breferr?(ed|al)?\b.*\byou\b|\bwho referred\b|referred by|employee referral/i.test(q)) return options.length ? pick("No") : yesNoStart(q) ? "No" : /name|who/i.test(q) ? "N/A" : null;
   // Degree dropdowns: the highest degree on the resume, matched to the site's wording.
   if (/^degree\b|highest (level of )?(education|degree)|degree (level|type|obtained|earned)|education level/i.test(q)) {
     const degrees = (ctx.resume?.education ?? []).map((e) => e.degree || "");
@@ -191,6 +198,7 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
       const opt = options.find((o) => mentions(corpus, o.trim())) ?? null;
       return opt ?? pick(found.length ? "Yes" : "No");
     }
+    if (whichQ && !yesNoStart(q)) return found.length ? found.join(", ") : null;
     if (whichQ) return found.length ? `Yes - ${found.join(", ")}` : "No";
     return found.length ? `Yes - ${found.join(", ")}` : "No";
   }
@@ -205,6 +213,8 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     // Unknown dropdown: the option that the resume supports most, never a guess between unrelated choices.
     const supported = options.filter((o) => o.trim().length > 2 && mentions(corpus, o.trim()));
     if (supported.length === 1) return supported[0]!;
+    // "Select all that apply" with nothing on the resume: the explicit none option when there is one.
+    if (!supported.length && /select all|all that apply|any of the following/i.test(q)) return options.find((o) => /^(none|n\/?a|not applicable|i do not have)/i.test(o.trim())) ?? null;
     if (yesNoQ && kind === "choice") return null;
     return null;
   }
