@@ -302,6 +302,10 @@ function monthYear(value?: string): { month: string; year: string } | null {
 async function typeWorkdayDate(group: Locator, id: string, when: { month: string; year: string }) {
   const box = group.locator(`[data-automation-id='formField-${id}']`).first();
   if ((await box.count()) === 0) return;
+  // Workday prefills dates when it parses the uploaded resume; typing again into a filled segment garbles it ("2201").
+  const current = ((await box.innerText().catch(() => "")) || "").replace(/\s+/g, " ");
+  const m = current.match(/current value is (\d{1,2}\/)?(\d{4})/);
+  if (m && m[2] === when.year && (!m[1] || Number(m[1].slice(0, -1)) === Number(when.month))) return;
   const month = box.locator("[data-automation-id='dateSectionMonth-input']").first();
   const year = box.locator("[data-automation-id='dateSectionYear-input']").first();
   if ((await month.count()) > 0) {
@@ -310,12 +314,14 @@ async function typeWorkdayDate(group: Locator, id: string, when: { month: string
   }
   if ((await year.count()) > 0) {
     await year.click({ force: true }).catch(() => undefined);
+    if (m) for (let i = 0; i < 4; i++) await year.press("Backspace").catch(() => undefined);
     await year.type(when.year, { delay: 60 }).catch(() => undefined);
     return;
   }
   // Year-only boxes (education "first/last year attended").
   const input = box.locator("input").first();
   await input.click({ force: true }).catch(() => undefined);
+  if (m) for (let i = 0; i < 4; i++) await input.press("Backspace").catch(() => undefined);
   await input.type(when.year, { delay: 60 }).catch(() => undefined);
 }
 
@@ -405,16 +411,20 @@ async function fillWorkdayHistory(page: Page, request: ApplyRequest) {
         await options.first().waitFor({ timeout: 4_000 }).catch(() => undefined);
         const texts = (await options.allInnerTexts().catch(() => [] as string[])).map((t) => t.trim());
         if (process.env.APPLY_DEBUG) console.log("school options", texts.slice(0, 10), await page.locator("[data-automation-id='promptOption'], [role='option']").count());
-        let pick = matchOption(edu.university, texts) ?? texts.find((t) => /^other/i.test(t));
+        let pick = matchOption(edu.university, texts) ?? texts.find((t) => /^other|^not listed/i.test(t));
         if (pick) await options.nth(texts.indexOf(pick)).click({ force: true }).catch(() => undefined);
         else {
           // School not in the tenant's list: Workday asks for "Other".
-          await school.fill("").catch(() => undefined);
-          await school.pressSequentially("Other", { delay: 30 }).catch(() => undefined);
-          await school.press("Enter").catch(() => undefined);
-          await page.waitForTimeout(1_500);
-          const more = (await options.allInnerTexts().catch(() => [] as string[])).map((t) => t.trim());
-          pick = more.find((t) => /^other\b/i.test(t)) ?? more.find((t) => /other/i.test(t));
+          let more: string[] = [];
+          for (const fallback of ["Other", "Not Listed", "Not Applicable"]) {
+            await school.fill("").catch(() => undefined);
+            await school.pressSequentially(fallback, { delay: 30 }).catch(() => undefined);
+            await school.press("Enter").catch(() => undefined);
+            await page.waitForTimeout(1_500);
+            more = (await options.allInnerTexts().catch(() => [] as string[])).map((t) => t.trim()).filter((t) => !/^no items/i.test(t));
+            pick = more.find((t) => t.toLowerCase().startsWith(fallback.toLowerCase())) ?? more.find((t) => /other|not listed/i.test(t));
+            if (pick) break;
+          }
           if (process.env.APPLY_DEBUG) console.log("school other options", more.slice(0, 10));
           if (pick) await options.nth(more.indexOf(pick)).click({ force: true }).catch(() => undefined);
         }
@@ -439,8 +449,44 @@ async function fillWorkdayHistory(page: Page, request: ApplyRequest) {
   }
 }
 
+/** Voluntary Self-Identification of Disability (form CC-305): name, today's date, and the saved disability answer
+ * (default "I do not want to answer"). */
+async function fillWorkdaySelfId(page: Page, request: ApplyRequest) {
+  const body = (await page.locator("body").innerText().catch(() => "")) || "";
+  if (!/self-identification of disability|please check one of the boxes below/i.test(body)) return;
+  const saved = (savedValue(request.answers, "eeo_disability") ?? "").toLowerCase();
+  const want = /^yes/.test(saved) ? /^yes/i : /^no\b/.test(saved) ? /^no\b/i : /not want to answer|wish to answer|prefer not|decline/i;
+  const boxes = page.locator("input[type='checkbox']");
+  const count = await boxes.count().catch(() => 0);
+  for (let i = 0; i < count; i++) {
+    const box = boxes.nth(i);
+    const id = (await box.getAttribute("id").catch(() => "")) || "";
+    const label = ((id ? await page.locator(`label[for="${id}"]`).first().innerText().catch(() => "") : "") || (await box.evaluate((el) => el.closest("div")?.parentElement?.textContent ?? "").catch(() => ""))).trim();
+    if (want.test(label)) {
+      if (!(await box.isChecked().catch(() => false))) await box.check({ force: true }).catch(() => box.click({ force: true }).catch(() => undefined));
+      break;
+    }
+  }
+  const legal = (savedValue(request.answers, "legal_name") || request.applicant?.name || "").trim();
+  const nameInput = page.locator("[data-automation-id='formField-name'] input, [data-automation-id='formField-employeeName'] input").first();
+  if (legal && (await nameInput.count()) > 0 && !(await nameInput.inputValue().catch(() => ""))) await nameInput.fill(legal).catch(() => undefined);
+  const date = page.locator("[data-automation-id^='formField-date'], [data-automation-id='formField-dateSignedOn']").first();
+  if ((await date.count()) > 0) {
+    const now = new Date();
+    const parts: [string, string][] = [["dateSectionMonth-input", String(now.getMonth() + 1).padStart(2, "0")], ["dateSectionDay-input", String(now.getDate()).padStart(2, "0")], ["dateSectionYear-input", String(now.getFullYear())]];
+    const filled = ((await date.innerText().catch(() => "")) || "").match(/current value is \d/);
+    if (!filled) for (const [aid, value] of parts) {
+      const seg = date.locator(`[data-automation-id='${aid}']`).first();
+      if ((await seg.count()) === 0) continue;
+      await seg.click({ force: true }).catch(() => undefined);
+      await seg.type(value, { delay: 60 }).catch(() => undefined);
+    }
+  }
+}
+
 async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<string[]> {
   await fillWorkdayHistory(page, request).catch(() => undefined);
+  await fillWorkdaySelfId(page, request).catch(() => undefined);
   const fields = await workdayFields(page);
   const isSelect = (field: WorkdayField) => /country|countryRegion|source|howDidYouHear|phoneType|countryPhoneCode|suffix/i.test(field.automationId);
   fields.sort((a, b) => Number(isSelect(b)) - Number(isSelect(a)));
