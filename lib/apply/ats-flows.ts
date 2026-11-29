@@ -6,6 +6,7 @@ import { planForm, savedValue, type FormQuestion } from "@/lib/apply/plan";
 import { matchOption } from "@/lib/profile/answer-catalog";
 import { hasVerificationChallenge, type ApplyRequest, type ApplyResult } from "@/lib/apply/browser";
 import { challengeResult } from "@/lib/apply/challenge";
+import { parseResumeText } from "@/lib/resume/parse-text";
 
 /** Proof screenshots are off by default (they cost seconds per step); APPLY_PROOF=1 turns them back on for debugging. */
 async function shot(page: Page, source: string): Promise<string | null> {
@@ -62,6 +63,8 @@ async function workdayFields(page: Page): Promise<WorkdayField[]> {
 function workdayValue(field: WorkdayField, request: ApplyRequest): string | null {
   const id = field.automationId.replace("formField-", "");
   if (/extension/i.test(id) || /extension/i.test(field.label)) return null;
+  // Work Experience / Education entries are filled from the resume by fillWorkdayHistory.
+  if (/^(jobTitle|companyName|location|roleDescription|currentlyWorkHere|startDate|endDate|school|schoolName|degree|fieldOfStudy|gradeAverage|firstYearAttended|lastYearAttended)$/.test(id)) return null;
   const answers = request.answers;
   const name = (savedValue(answers, "legal_name") || request.applicant?.name || "").trim().split(/\s+/);
   if (/^legalName$|^name$/i.test(id)) return null; // child first/last fields own these inputs
@@ -208,6 +211,25 @@ async function fillWorkdayField(page: Page, field: WorkdayField, value: string):
     return shown.length > 0 && !/select one|^select$/i.test(shown) && (shown.toLowerCase().includes(String(pick).toLowerCase()) || Boolean(matchOption(String(pick), [shown])));
   }
   const multi = c.locator("[data-automation-id='multiselectInputContainer'] input, input[data-uxi-widget-type='selectinput']").first();
+  if ((await multi.count()) > 0 && /hear about|source|referr/i.test(field.label)) {
+    // Hierarchical prompt ("How did you hear about us?"): open it and walk down to a leaf.
+    await multi.click({ force: true }).catch(() => undefined);
+    const PREFS = ["company website", "corporate website", "careers website", "career site", "job board", "linkedin", "indeed", "internet", "online", "website", "other"];
+    for (let depth = 0; depth < 3; depth += 1) {
+      const opts = page.locator("[data-automation-id='promptOption']:visible, [data-automation-id='promptLeafNode']:visible");
+      await opts.first().waitFor({ timeout: 3_000 }).catch(() => undefined);
+      const texts = (await opts.allInnerTexts().catch(() => [] as string[])).map((t) => t.replace(/\s+/g, " ").trim()).filter(Boolean);
+      if (!texts.length) break;
+      const direct = matchOption(value, texts);
+      const pref = PREFS.map((p) => texts.find((t) => t.toLowerCase().includes(p))).find(Boolean);
+      const pick = direct ?? pref ?? texts[0];
+      await opts.nth(texts.indexOf(pick)).click({ force: true }).catch(() => undefined);
+      await page.waitForTimeout(700);
+      if ((await c.locator("[data-automation-id='selectedItem']").count()) > 0) break;
+    }
+    await page.keyboard.press("Escape").catch(() => undefined);
+    return (await c.locator("[data-automation-id='selectedItem']").count()) > 0;
+  }
   if ((await multi.count()) > 0) {
     await multi.fill(value);
     await multi.press("Enter");
@@ -248,6 +270,11 @@ async function fillWorkdayField(page: Page, field: WorkdayField, value: string):
 
 async function fieldHasValue(field: WorkdayField): Promise<boolean> {
   const c = field.container;
+  // Upload fields: done once Workday lists the uploaded file.
+  if ((await c.locator("input[type='file']").count()) > 0 || /upload/i.test(field.label)) {
+    if ((await c.locator("[data-automation-id*='file-upload-successful'], [data-automation-id='file-upload-item']").count()) > 0) return true;
+    return /\.(pdf|docx?)\b/i.test(await c.innerText().catch(() => ""));
+  }
   if ((await c.locator("input[type='checkbox']").count()) > 0) return (await c.locator("input[type='checkbox']:checked").count()) > 0;
   if ((await c.locator("input[type='radio']").count()) > 0) return (await c.locator("input[type='radio']:checked").count()) > 0;
   if ((await c.locator("[data-automation-id='selectedItem']").count()) > 0) return true;
@@ -261,7 +288,159 @@ async function fieldHasValue(field: WorkdayField): Promise<boolean> {
   return false;
 }
 
+function monthYear(value?: string): { month: string; year: string } | null {
+  if (!value || /present|current|now/i.test(value)) return null;
+  const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  const year = value.match(/(19|20)\d{2}/)?.[0];
+  if (!year) return null;
+  const named = months.findIndex((m) => value.toLowerCase().includes(m));
+  const numeric = value.match(/\b(0?[1-9]|1[0-2])[/-](19|20)\d{2}\b/)?.[1] ?? value.match(/(19|20)\d{2}-(0?[1-9]|1[0-2])\b/)?.[2];
+  const month = named >= 0 ? String(named + 1) : numeric ?? "1";
+  return { month: month.padStart(2, "0"), year };
+}
+
+async function typeWorkdayDate(group: Locator, id: string, when: { month: string; year: string }) {
+  const box = group.locator(`[data-automation-id='formField-${id}']`).first();
+  if ((await box.count()) === 0) return;
+  const month = box.locator("[data-automation-id='dateSectionMonth-input']").first();
+  const year = box.locator("[data-automation-id='dateSectionYear-input']").first();
+  if ((await month.count()) > 0) {
+    await month.click({ force: true }).catch(() => undefined);
+    await month.type(when.month, { delay: 60 }).catch(() => undefined);
+  }
+  if ((await year.count()) > 0) {
+    await year.click({ force: true }).catch(() => undefined);
+    await year.type(when.year, { delay: 60 }).catch(() => undefined);
+    return;
+  }
+  // Year-only boxes (education "first/last year attended").
+  const input = box.locator("input").first();
+  await input.click({ force: true }).catch(() => undefined);
+  await input.type(when.year, { delay: 60 }).catch(() => undefined);
+}
+
+async function fillGroupText(group: Locator, id: string, value: string | undefined) {
+  if (!value) return;
+  const input = group.locator(`[data-automation-id='formField-${id}'] input, [data-automation-id='formField-${id}'] textarea`).first();
+  if ((await input.count()) === 0) return;
+  if (((await input.inputValue().catch(() => "")) || "").trim()) return;
+  await input.fill(value).catch(() => undefined);
+}
+
+/**
+ * My Experience: add Work Experience and Education entries from the resume (titles, companies and dates verbatim)
+ * when the site did not already parse them from the uploaded file.
+ */
+async function fillWorkdayHistory(page: Page, request: ApplyRequest) {
+  const resume = parseResumeText(request.resumeText ?? "");
+  if (!resume) return;
+  // Workday markup: <div role=group aria-labelledby="Work-Experience-section"> with entries
+  // <div role=group aria-labelledby="Work-Experience-1-panel"> and an "Add" / "Add Another" button.
+  const sectionOf = (key: string) => page.locator(`[role='group'][aria-labelledby='${key}-section']`).first();
+  const groups = (key: string) => page.locator(`[role='group'][aria-labelledby^='${key}-'][aria-labelledby$='-panel']`);
+  const addIn = async (key: string) => {
+    const add = sectionOf(key).locator("button[data-automation-id='add-button']").last();
+    if (!(await add.isVisible().catch(() => false))) return false;
+    const before = await groups(key).count();
+    await add.click({ force: true }).catch(() => undefined);
+    await groups(key).nth(before).waitFor({ timeout: 5_000 }).catch(() => undefined);
+    return (await groups(key).count()) > before;
+  };
+
+  // Work experience: one entry per resume role (max 4), only if none exist yet.
+  if ((await sectionOf("Work-Experience").count()) > 0 && (await groups("Work-Experience").count()) === 0) {
+    for (const role of resume.workExperience.slice(0, 4)) {
+      if (!(await addIn("Work-Experience"))) break;
+      const group = groups("Work-Experience").last();
+      await fillGroupText(group, "jobTitle", role.role);
+      await fillGroupText(group, "companyName", role.company.replace(/\s*\(client:.*\)$/i, "") || role.company);
+      await fillGroupText(group, "location", role.location);
+      const start = monthYear(role.startDate);
+      if (start) await typeWorkdayDate(group, "startDate", start);
+      const end = monthYear(role.endDate);
+      if (end) await typeWorkdayDate(group, "endDate", end);
+      else {
+        const current = group.locator("[data-automation-id='formField-currentlyWorkHere'] input[type='checkbox']").first();
+        if ((await current.count()) > 0) await current.check({ force: true }).catch(() => undefined);
+      }
+      await fillGroupText(group, "roleDescription", role.responsibilities.slice(0, 4).map((b) => `• ${b}`).join("\n"));
+    }
+  }
+
+  // Education: fill an empty default entry or add one per degree (max 2).
+  if ((await sectionOf("Education").count()) > 0) {
+    for (const [index, edu] of resume.education.slice(0, 2).entries()) {
+      if ((await groups("Education").count()) <= index && !(await addIn("Education"))) break;
+      const group = groups("Education").nth(index);
+      const degreeBox = group.locator("[data-automation-id='formField-degree']").first();
+      if ((await degreeBox.count()) > 0) {
+        const want = /master|m\.?s\b|mba/i.test(edu.degree) ? "Master" : /bachelor|b\.?s\b|b\.?tech|b\.?e\b/i.test(edu.degree) ? "Bachelor" : /doctor|ph\.?d/i.test(edu.degree) ? "Doctor" : edu.degree;
+        const button = degreeBox.locator("button[aria-haspopup='listbox']").first();
+        if ((await button.count()) > 0) {
+          await button.click({ force: true }).catch(() => undefined);
+          const listId = (await button.getAttribute("aria-controls").catch(() => "")) || "";
+          const options = page.locator(listId ? `[id="${listId}"] [role='option']` : "[role='listbox']:visible [role='option'], [role='option']:visible");
+          if (process.env.APPLY_DEBUG) console.log("degree listId", listId, await page.locator("[role='listbox']").count());
+          await options.first().waitFor({ timeout: 3_000 }).catch(() => undefined);
+          // Some tenants load the degree list lazily: only the placeholder is there at first.
+          for (let i = 0; i < 16 && (await options.count().catch(() => 0)) <= 1; i++) await page.waitForTimeout(250);
+          const texts = (await options.allInnerTexts().catch(() => [] as string[])).map((t) => t.replace(/\s+/g, " ").trim());
+          const exact = edu.degree.replace(/\(.*?\)/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+          const honours = /honou?rs/i.test(edu.degree);
+          const candidates = texts.filter((t) => t.toLowerCase().includes(want.toLowerCase()) && (honours || !/honou?rs/i.test(t)));
+          const pick = texts.find((t) => t.toLowerCase() === exact) ?? candidates.find((t) => t.toLowerCase().includes(exact)) ?? candidates.sort((a, b) => a.length - b.length)[0] ?? (texts.length === 1 && /^other$/i.test(texts[0]) ? texts[0] : undefined);
+          if (process.env.APPLY_DEBUG) console.log("degree pick", pick, texts.slice(0, 40), await options.count());
+          if (pick) await options.nth(texts.indexOf(pick)).click({ force: true }).catch(() => undefined);
+          else await page.keyboard.press("Escape").catch(() => undefined);
+          await page.waitForTimeout(600);
+        }
+      }
+      const school = group.locator("[data-automation-id='formField-school'] input, [data-automation-id='formField-schoolName'] input").first();
+      if ((await school.count()) > 0 && !((await school.inputValue().catch(() => "")) || "").trim()) {
+        await school.click({ force: true }).catch(() => undefined);
+        await school.pressSequentially(edu.university, { delay: 30 }).catch(() => undefined);
+        await school.press("Enter").catch(() => undefined);
+        await page.waitForTimeout(1_500);
+        const options = page.locator("[data-automation-id='promptOption']:visible");
+        await options.first().waitFor({ timeout: 4_000 }).catch(() => undefined);
+        const texts = (await options.allInnerTexts().catch(() => [] as string[])).map((t) => t.trim());
+        if (process.env.APPLY_DEBUG) console.log("school options", texts.slice(0, 10), await page.locator("[data-automation-id='promptOption'], [role='option']").count());
+        let pick = matchOption(edu.university, texts) ?? texts.find((t) => /^other/i.test(t));
+        if (pick) await options.nth(texts.indexOf(pick)).click({ force: true }).catch(() => undefined);
+        else {
+          // School not in the tenant's list: Workday asks for "Other".
+          await school.fill("").catch(() => undefined);
+          await school.pressSequentially("Other", { delay: 30 }).catch(() => undefined);
+          await school.press("Enter").catch(() => undefined);
+          await page.waitForTimeout(1_500);
+          const more = (await options.allInnerTexts().catch(() => [] as string[])).map((t) => t.trim());
+          pick = more.find((t) => /^other\b/i.test(t)) ?? more.find((t) => /other/i.test(t));
+          if (process.env.APPLY_DEBUG) console.log("school other options", more.slice(0, 10));
+          if (pick) await options.nth(more.indexOf(pick)).click({ force: true }).catch(() => undefined);
+        }
+        await page.keyboard.press("Escape").catch(() => undefined);
+      }
+      const study = group.locator("[data-automation-id='formField-fieldOfStudy'] input").first();
+      if (edu.major && (await study.count()) > 0 && !((await study.inputValue().catch(() => "")) || "").trim()) {
+        await study.fill(edu.major).catch(() => undefined);
+        await study.press("Enter").catch(() => undefined);
+        const options = page.locator("[data-automation-id='promptOption']:visible");
+        await options.first().waitFor({ timeout: 4_000 }).catch(() => undefined);
+        const texts = (await options.allInnerTexts().catch(() => [] as string[])).map((t) => t.trim());
+        const pick = matchOption(edu.major, texts) ?? texts[0];
+        if (pick) await options.nth(texts.indexOf(pick)).click({ force: true }).catch(() => undefined);
+        await page.keyboard.press("Escape").catch(() => undefined);
+      }
+      const first = monthYear(edu.startDate);
+      const last = monthYear(edu.endDate);
+      if (first) await typeWorkdayDate(group, "firstYearAttended", first);
+      if (last) await typeWorkdayDate(group, "lastYearAttended", last);
+    }
+  }
+}
+
 async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<string[]> {
+  await fillWorkdayHistory(page, request).catch(() => undefined);
   const fields = await workdayFields(page);
   const isSelect = (field: WorkdayField) => /country|countryRegion|source|howDidYouHear|phoneType|countryPhoneCode|suffix/i.test(field.automationId);
   fields.sort((a, b) => Number(isSelect(b)) - Number(isSelect(a)));
@@ -288,10 +467,18 @@ async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<strin
   }
   const file = page.locator("input[type='file']").first();
   if ((await file.count()) > 0 && request.resumeFilePath) {
-    await file.setInputFiles(request.resumeFilePath).catch(() => undefined);
+    const ok = await file.setInputFiles(request.resumeFilePath).then(() => true).catch(() => false);
+    if (ok) (request as { uploadedResume?: string }).uploadedResume = path.basename(request.resumeFilePath);
     // Give Workday a moment to accept a real PDF and show it on the step / later Review.
     await page.waitForTimeout(2000);
-    await page.getByText(/applykar-tester|resume uploaded|file uploaded|curriculum/i).first().waitFor({ timeout: 8_000 }).catch(() => undefined);
+    await page
+      .locator("[data-automation-id*='file-upload-successful'], [data-automation-id='file-upload-item']")
+      .or(page.getByText(/\.pdf\b|resume uploaded|file uploaded/i))
+      .first()
+      .waitFor({ timeout: 15_000 })
+      .catch(() => undefined);
+    // Workday parses the uploaded resume into Work Experience / Education on this step; let it finish.
+    await page.waitForTimeout(3_000);
     return missing.filter((label) => !/upload a file|resume|curriculum|\bcv\b/i.test(label));
   }
   return missing;

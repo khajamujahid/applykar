@@ -285,7 +285,7 @@ export async function processApplication(
       }
       const drafts: { label: string; answer: string }[] = [];
       const { applyOnPage } = await import("@/lib/apply/browser");
-      const result = await applyOnPage(page as never, {
+      const request: import("@/lib/apply/browser").ApplyRequest = {
         url: target.url,
         source,
         employer: job.companyName,
@@ -301,7 +301,10 @@ export async function processApplication(
           if (value) drafts.push({ label, answer: value });
           return value;
         },
-      });
+      };
+      const result = await applyOnPage(page as never, request);
+      const uploaded = (result.answers ?? []).some((a) => a.question === "Resume") || Boolean((request as { uploadedResume?: string }).uploadedResume);
+      if (resume && uploaded) await addEvent(app.id, "resume_uploaded", `Uploaded your ${resume.note.startsWith("Tailored") ? "tailored " : ""}resume (${resume.filename})`).catch(() => undefined);
       if (drafts.length) {
         const n = await saveAutoAnswers(app.profileId, drafts).catch(() => 0);
         if (n) await addEvent(app.id, "auto_answers", `Answered ${n} new question${n > 1 ? "s" : ""} from your resume (saved as "Auto from resume" in Profiles)`).catch(() => undefined);
