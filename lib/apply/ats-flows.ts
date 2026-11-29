@@ -117,6 +117,11 @@ function workdayValue(field: WorkdayField, request: ApplyRequest): string | null
       if (/\brace\b|ethnic/i.test(field.label)) return savedValue(answers, "eeo_race") ?? "Prefer not to say";
       if (/veteran|military/i.test(field.label)) return savedValue(answers, "eeo_veteran") ?? "Prefer not to say";
       if (/disabilit/i.test(field.label)) return savedValue(answers, "eeo_disability") ?? "Prefer not to say";
+      // Signature / self-ID "Date" boxes take today's date, never a drafted answer.
+      if (/^(date|today'?s date|signature date|date signed)\*?$/i.test(field.label.trim())) {
+        const now = new Date();
+        return `${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}/${now.getFullYear()}`;
+      }
       const planned = planForm([{ id, label: field.label, required: field.required, kind: "text", options: [] }], answers, request.applicant, request.autoAnswer);
       if (/salary|compensation|desired pay|expected pay/i.test(field.label) && !/hour|hourly|per hour/i.test(field.label)) {
         const raw = planned.answers[0]?.value ?? savedValue(answers, "salary_expectation") ?? "";
@@ -308,21 +313,22 @@ async function typeWorkdayDate(group: Locator, id: string, when: { month: string
   if (m && m[2] === when.year && (!m[1] || Number(m[1].slice(0, -1)) === Number(when.month))) return;
   const month = box.locator("[data-automation-id='dateSectionMonth-input']").first();
   const year = box.locator("[data-automation-id='dateSectionYear-input']").first();
-  if ((await month.count()) > 0) {
-    await month.click({ force: true }).catch(() => undefined);
-    await month.type(when.month, { delay: 60 }).catch(() => undefined);
-  }
-  if ((await year.count()) > 0) {
-    await year.click({ force: true }).catch(() => undefined);
-    if (m) for (let i = 0; i < 4; i++) await year.press("Backspace").catch(() => undefined);
-    await year.type(when.year, { delay: 60 }).catch(() => undefined);
-    return;
-  }
+  // Clear whatever Workday prefilled before typing, then check the segment and retry once.
+  const typeSegment = async (seg: Locator, value: string) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await seg.click({ force: true }).catch(() => undefined);
+      await seg.press("Control+A").catch(() => undefined);
+      for (let i = 0; i < 4; i++) await seg.press("Backspace").catch(() => undefined);
+      await seg.type(value, { delay: 60 }).catch(() => undefined);
+      await seg.press("Tab").catch(() => undefined);
+      const now = ((await seg.inputValue().catch(() => "")) || (await seg.getAttribute("aria-valuenow").catch(() => "")) || "").replace(/\D/g, "");
+      if (!now || Number(now) === Number(value)) return;
+    }
+  };
+  if ((await month.count()) > 0) await typeSegment(month, when.month);
+  if ((await year.count()) > 0) return typeSegment(year, when.year);
   // Year-only boxes (education "first/last year attended").
-  const input = box.locator("input").first();
-  await input.click({ force: true }).catch(() => undefined);
-  if (m) for (let i = 0; i < 4; i++) await input.press("Backspace").catch(() => undefined);
-  await input.type(when.year, { delay: 60 }).catch(() => undefined);
+  await typeSegment(box.locator("input").first(), when.year);
 }
 
 async function fillGroupText(group: Locator, id: string, value: string | undefined) {
@@ -484,7 +490,23 @@ async function fillWorkdaySelfId(page: Page, request: ApplyRequest) {
   }
 }
 
+async function uploadWorkdayResume(page: Page, request: ApplyRequest) {
+  const file = page.locator("input[type='file']").first();
+  if ((await file.count()) === 0 || !request.resumeFilePath) return;
+  const done = page.locator("[data-automation-id*='file-upload-successful'], [data-automation-id='file-upload-item']");
+  // Already on the step (Back/retry): don't upload a second copy.
+  if ((await done.count()) === 0) {
+    const ok = await file.setInputFiles(request.resumeFilePath).then(() => true).catch(() => false);
+    if (!ok) return;
+    await done.or(page.getByText(/successfully uploaded/i)).first().waitFor({ timeout: 15_000 }).catch(() => undefined);
+    // Workday parses the uploaded resume into Work Experience / Education; let it finish before we fill them.
+    await page.waitForTimeout(3_000);
+  }
+  (request as { uploadedResume?: string }).uploadedResume = path.basename(request.resumeFilePath);
+}
+
 async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<string[]> {
+  await uploadWorkdayResume(page, request).catch(() => undefined);
   await fillWorkdayHistory(page, request).catch(() => undefined);
   await fillWorkdaySelfId(page, request).catch(() => undefined);
   const fields = await workdayFields(page);
@@ -511,23 +533,7 @@ async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<strin
     if (await fieldHasValue(field)) continue;
     if (field.required) missing.push(field.label || field.automationId);
   }
-  const file = page.locator("input[type='file']").first();
-  if ((await file.count()) > 0 && request.resumeFilePath) {
-    const ok = await file.setInputFiles(request.resumeFilePath).then(() => true).catch(() => false);
-    if (ok) (request as { uploadedResume?: string }).uploadedResume = path.basename(request.resumeFilePath);
-    // Give Workday a moment to accept a real PDF and show it on the step / later Review.
-    await page.waitForTimeout(2000);
-    await page
-      .locator("[data-automation-id*='file-upload-successful'], [data-automation-id='file-upload-item']")
-      .or(page.getByText(/\.pdf\b|resume uploaded|file uploaded/i))
-      .first()
-      .waitFor({ timeout: 15_000 })
-      .catch(() => undefined);
-    // Workday parses the uploaded resume into Work Experience / Education on this step; let it finish.
-    await page.waitForTimeout(3_000);
-    return missing.filter((label) => !/upload a file|resume|curriculum|\bcv\b/i.test(label));
-  }
-  return missing;
+  return request.uploadedResume ? missing.filter((label) => !/upload a file|resume|curriculum|\bcv\b/i.test(label)) : missing;
 }
 
 export async function applyWorkday(page: Page, request: ApplyRequest): Promise<ApplyResult> {

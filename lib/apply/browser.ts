@@ -23,6 +23,8 @@ export type ApplyRequest = {
   url: string;
   source: ApplySource;
   employer: string;
+  /** Set by the ATS flow once the resume file is accepted on the page (filename). */
+  uploadedResume?: string;
   answers: AnswerRecord[];
   resumeText: string;
   resumeFilename?: string | null;
