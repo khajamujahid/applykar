@@ -129,6 +129,10 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     if (!options.length) return degrees[0] ?? null;
     return options.find((o) => new RegExp(level, "i").test(o)) ?? null;
   }
+  // Travel willingness: open to what the role needs.
+  if (/willing(ness)? to travel|how often .*travel|travel (requirement|percentage)|ability to travel/i.test(q) && options.length) {
+    return options.find((o) => /as (much as )?(needed|required)|whatever|any amount/i.test(o)) ?? options.find((o) => /^yes/i.test(o.trim())) ?? options.find((o) => !/never|prefer not|^no\b|none|0%/i.test(o)) ?? null;
+  }
   // Security clearance: only claim one the resume states.
   if (/clearance/i.test(q) && !/clearance/i.test(corpus)) {
     const none = options.find((o) => /^(none|n\/?a|not applicable|no( clearance)?|i do not have)/i.test(o.trim()));

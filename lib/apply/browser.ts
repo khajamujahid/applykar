@@ -324,7 +324,9 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
             const el = node as HTMLInputElement;
             const forLabel = el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent : null;
             // Lever/Recruitee wrap the radio in its label (no id); fall back to the wrapping label, then the value.
-            return forLabel || el.closest("label")?.textContent || el.value || "";
+            // Breezy: <input type=checkbox><span>Yes</span> with no label and value "on".
+            const sibling = el.nextElementSibling && !el.nextElementSibling.querySelector("input") ? el.nextElementSibling.textContent : null;
+            return forLabel || el.closest("label")?.textContent || sibling || el.value || "";
           }, undefined, { timeout: 1_500 })
           .catch(() => "");
         const forLabel = optionLabel;

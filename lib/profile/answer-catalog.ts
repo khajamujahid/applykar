@@ -30,7 +30,7 @@ export const ANSWER_CATALOG: CatalogEntry[] = [
   { key: "phone", group: "Contact", label: "Phone", question: "Phone number", answer: "", match: /phone|mobile|cell/i },
   { key: "address_line1", group: "Contact", label: "Street address", question: "Street address (line 1)", answer: "", match: /address line ?1|street address|^address$|home address|mailing address|current address|residential address/i },
   { key: "address_line2", group: "Contact", label: "Address line 2", question: "Address line 2 (apt, suite)", answer: "", match: /address line ?2|apartment|\bapt\b|\bsuite\b/i },
-  { key: "location", group: "Contact", label: "Current location", question: "Current location (city, state)", answer: "New Haven, Connecticut, United States", match: /^location\b|current location|where are you (currently )?(located|based)|location \(city\)/i },
+  { key: "location", group: "Contact", label: "Current location", question: "Current location (city, state)", answer: "New Haven, Connecticut, United States", match: /^location\b|current location|where (in [\w .]{2,20} )?are you (currently )?(located|based)|location \(city\)/i },
   { key: "city", group: "Contact", label: "City", question: "City", answer: "New Haven", match: /\bcity\b|\btown\b/i },
   { key: "state_region", group: "Contact", label: "State", question: "State", answer: "Connecticut", match: /^(home |current |residential )?state\b|state\/province|province|^region$|state of residence|\bhome state\b|what state|which (u\.?s\.?|us) state/i },
   { key: "postal_code", group: "Contact", label: "ZIP code", question: "ZIP / postal code", answer: "", match: /postal|\bzip\b/i },
@@ -196,6 +196,16 @@ export function matchOption(value: string, options: string[]): string | null {
     if (a.length < 3) continue;
     const hit = opts.find((o) => low(o).length >= 3 && (low(o).includes(a) || a.includes(low(o))));
     if (hit) return hit;
+  }
+  // Salary / numeric bands ("$90,000 - $100,000"): the band that contains the saved figure's lower bound.
+  const num = (t: string) => { const m = t.replace(/,/g, "").match(/(\d+(?:\.\d+)?)\s*(k)?/i); return m ? Number(m[1]) * (m[2] ? 1000 : 1) : NaN; };
+  const want = num(value);
+  if (Number.isFinite(want)) {
+    const bands = opts.map((o) => ({ o, n: o.replace(/,/g, "").match(/\d+(?:\.\d+)?\s*k?/gi)?.map(num) ?? [] })).filter((b) => b.n.length > 0);
+    const inside = bands.find((b) => b.n.length >= 2 && want >= b.n[0] && want <= b.n[1]);
+    if (inside) return inside.o;
+    const plus = bands.filter((b) => b.n.length === 1 && /\+|above|more|over/i.test(b.o) && want >= b.n[0]).pop();
+    if (plus && bands.length > 1) return plus.o;
   }
   return null;
 }
