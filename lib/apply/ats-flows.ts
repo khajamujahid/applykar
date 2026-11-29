@@ -408,7 +408,11 @@ async function fillWorkdayHistory(page: Page, request: ApplyRequest) {
         }
       }
       const school = group.locator("[data-automation-id='formField-school'] input, [data-automation-id='formField-schoolName'] input").first();
-      if ((await school.count()) > 0 && !((await school.inputValue().catch(() => "")) || "").trim()) {
+      const schoolBox = group.locator("[data-automation-id='formField-school'], [data-automation-id='formField-schoolName']").first();
+      // Typeahead picks sometimes don't stick (GE); check "1 item selected" and try once more.
+      const schoolSet = async () => /[1-9] items? selected/i.test((await schoolBox.innerText().catch(() => "")) || "") || Boolean(((await school.inputValue().catch(() => "")) || "").trim() && !(await schoolBox.locator("[data-automation-id='multiSelectContainer']").count()));
+      for (let attempt = 0; attempt < 2 && (await school.count()) > 0 && !(await schoolSet()); attempt++) {
+        await school.fill("").catch(() => undefined);
         await school.click({ force: true }).catch(() => undefined);
         await school.pressSequentially(edu.university, { delay: 30 }).catch(() => undefined);
         await school.press("Enter").catch(() => undefined);
@@ -434,7 +438,9 @@ async function fillWorkdayHistory(page: Page, request: ApplyRequest) {
           if (process.env.APPLY_DEBUG) console.log("school other options", more.slice(0, 10));
           if (pick) await options.nth(more.indexOf(pick)).click({ force: true }).catch(() => undefined);
         }
+        await page.waitForTimeout(800);
         await page.keyboard.press("Escape").catch(() => undefined);
+        await page.waitForTimeout(400);
       }
       const study = group.locator("[data-automation-id='formField-fieldOfStudy'] input").first();
       if (edu.major && (await study.count()) > 0 && !((await study.inputValue().catch(() => "")) || "").trim()) {
