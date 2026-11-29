@@ -35,7 +35,7 @@ export const ANSWER_CATALOG: CatalogEntry[] = [
   { key: "state_region", group: "Contact", label: "State", question: "State", answer: "Connecticut", match: /^(home |current |residential )?state\b|state\/province|province|^region$|state of residence|\bhome state\b|what state|which (u\.?s\.?|us) state/i },
   { key: "postal_code", group: "Contact", label: "ZIP code", question: "ZIP / postal code", answer: "", match: /postal|\bzip\b/i },
   { key: "country", group: "Contact", label: "Country", question: "Country of residence", answer: "United States", match: /^country$|country of residence|^country \(|current country|country where you (currently )?(reside|live)|country (you|do you) (currently )?(reside|live)|^country\/region$/i },
-  { key: "linkedin", group: "Contact", label: "LinkedIn", question: "LinkedIn profile URL", answer: "https://www.linkedin.com/in/khaja-muj-76b529410", match: /linked ?in/i },
+  { key: "linkedin", group: "Contact", label: "LinkedIn", question: "LinkedIn profile URL", answer: "https://www.linkedin.com/in/khaja-muj-76b529410", match: /linked ?in|link to your social media|social media (profile|link|url)|social (profile|network) (link|url) },
   { key: "github", group: "Contact", label: "GitHub", question: "GitHub profile URL", answer: "https://github.com/khajamujahid", match: /git ?hub/i },
   { key: "portfolio", group: "Contact", label: "Portfolio / website", question: "Portfolio or personal website", answer: "https://portfolio-one-theta-71.vercel.app", match: /portfolio|personal (web)?site|^website|website url|\bblog\b|other (website|link|url)/i },
 
