@@ -53,7 +53,7 @@
     { key: "work_authorization", pattern: /authori[sz]ed to work|work authori[sz]ation|legally (authori[sz]ed|eligible|permitted)|eligible to work|right to work|employment eligibility/i },
     { key: "based_in_us", pattern: /(currently )?(based|located|residing|reside|living|live) in the (united states|u\.?s\.?a?\b)|u\.?s\.?[- ]based/i },
     { key: "security_clearance", pattern: /clearance/i },
-    { key: "government_employee", pattern: /government (employee|employment|official|agency)|federal (employee|government|agency)|public sector|worked for (the |a )?(u\.?s\.? |federal |state )?government/i },
+    { key: "government_employee", pattern: /government (employee|employment|official|agency)|employee of (any|a|the) (u\.?s\.? )?government|employed by (the |a |any )?(u\.?s\.? )?government|federal (employee|government|agency)|public sector|worked for (the |a )?(u\.?s\.? |federal |state )?government/i },
     { key: "previous_worker", pattern: /previously (been )?(employed|worked)|former employee|current or former|worked (for|at|with) .{0,60}(before|previously)|ever (been )?(employed|worked) (by|for|at)|been employed by .{0,60}before|have you worked (for|at)/i },
     { key: "currently_employed", pattern: /currently employed|presently employed|are you (currently )?employed|current employment status/i },
     { key: "dual_employment", pattern: /dual employment|two companies at the same time|working for two (companies|employers)|second job|other employment at the same time/i },

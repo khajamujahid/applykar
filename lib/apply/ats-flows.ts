@@ -200,6 +200,8 @@ async function fillWorkdayField(page: Page, field: WorkdayField, value: string):
     const optionSel = listId ? `[id="${listId}"] [role='option']` : "[role='listbox']:visible [role='option'], [role='option']:visible";
     const options = page.locator(optionSel);
     await options.first().waitFor({ timeout: 3000 }).catch(() => undefined);
+    // Lists load lazily on some tenants (only "Select One" at first).
+    for (let i = 0; i < 16 && (await options.count().catch(() => 0)) <= 1; i++) await page.waitForTimeout(250);
     const texts = (await options.allInnerTexts().catch(() => [] as string[])).map((t) => t.trim()).filter((t) => t && !/^select/i.test(t));
     const synonyms = /company website|corporate website|job board|jobboard|internet|career site/i.test(value)
       ? ["Corporate Website", "Company Website", "Job Board", "Indeed", "Other Website", "Internet", "Career Site"]
