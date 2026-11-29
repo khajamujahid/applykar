@@ -112,7 +112,7 @@ function controlLocator(page: Page, id: string) {
   return page.locator(sel).first();
 }
 
-const GENERATED_ID = /FabricTextField-\d+|^#:r[0-9a-z]+:|^#mui-\d+/;
+const GENERATED_ID = /FabricTextField-\d+|fab-select\d+|^#:r[0-9a-z]+:|^#mui-\d+/;
 
 async function fillControl(page: Page, id: string, value: string, label?: string): Promise<void> {
   if (label && GENERATED_ID.test(id)) {
@@ -124,11 +124,55 @@ async function fillControl(page: Page, id: string, value: string, label?: string
       if ((await byLabel.inputValue({ timeout: 1_000 }).catch(() => "")) === value) return;
     }
   }
-  const control = controlLocator(page, id);
-  const tag = await control.evaluate((node: Element) => node.tagName.toLowerCase(), undefined, { timeout: 2_000 }).catch(() => "");
+  let control = controlLocator(page, id);
+  let tag = await control.evaluate((node: Element) => node.tagName.toLowerCase(), undefined, { timeout: 1_000 }).catch(() => "");
+  if (!tag && label) {
+    // The id changed on re-render (generated ids): fall back to the field's label.
+    const want = label.replace(/[\s*✱]+$/, "").trim();
+    const forId = await page
+      .evaluate((text) => {
+        for (const l of Array.from(document.querySelectorAll("label[for]"))) {
+          if ((l.textContent || "").replace(/[\s*✱]+$/, "").replace(/\s+/g, " ").trim() === text) return l.getAttribute("for");
+        }
+        return null;
+      }, want)
+      .catch(() => null);
+    control = forId ? controlLocator(page, `#${forId}`) : page.getByLabel(want, { exact: false }).first();
+    tag = await control.evaluate((node: Element) => node.tagName.toLowerCase(), undefined, { timeout: 1_000 }).catch(() => "");
+  }
   if (!tag) return;
   if (tag === "select") {
-    await control.selectOption({ label: value }).catch(() => undefined);
+    const options = await control.evaluate((node: Element) => [...(node as HTMLSelectElement).options].map((o) => o.text.trim()).filter(Boolean)).catch(() => [] as string[]);
+    const real = options.filter((o) => !/^[\s\-–—]*(select|choose|please select)\b/i.test(o) && !/^[\s\-–—]+$/.test(o));
+    const pick = real.length ? matchOption(value, real) : null;
+    if (process.env.APPLY_DEBUG) console.log(`  select ${id} options=${options.length} real=${real.length} pick=${pick}`);
+    if (pick && (await control.selectOption({ label: pick }, { timeout: 2_000 }).then(() => true).catch(() => false))) {
+      const toggle = control.locator("xpath=ancestor::*[.//button[@aria-haspopup='listbox']][1]//button[@aria-haspopup='listbox']").first();
+      if (!(await toggle.count().catch(() => 0))) return;
+      const shown = await toggle.innerText({ timeout: 1_000 }).catch(() => "");
+      if (shown.toLowerCase().includes(pick.toLowerCase())) return;
+    }
+    // Styled pickers (BambooHR Fabric) keep a hidden <select> filled lazily: open the visible toggle and click the option.
+    const toggle = control.locator("xpath=ancestor::*[.//button[@aria-haspopup='listbox']][1]//button[@aria-haspopup='listbox']").first();
+    if (!(await toggle.count().catch(() => 0))) return;
+    // Already showing the answer (e.g. Country preset to United States): re-picking would re-render the form.
+    const showing = `${(await toggle.getAttribute("aria-label").catch(() => "")) ?? ""} ${await toggle.innerText({ timeout: 1_000 }).catch(() => "")}`.toLowerCase();
+    if (showing.includes(value.toLowerCase())) return;
+    await toggle.click({ timeout: 3_000 }).catch(() => undefined);
+    const menuId = await toggle.getAttribute("data-menu-id").catch(() => null);
+    const optionSel = menuId ? `[id="${menuId}"] [role='option'], [id="${menuId}"] [role='menuitem']` : "[role='option']:visible, [role='menuitem']:visible";
+    const items = page.locator(optionSel);
+    await items.first().waitFor({ timeout: 3_000 }).catch(() => undefined);
+    const texts = (await items.allInnerTexts().catch(() => [] as string[])).map((t) => t.replace(/\s+/g, " ").trim());
+    const best = matchOption(value, texts);
+    if (process.env.APPLY_DEBUG) console.log(`  toggle menu=${menuId} items=${texts.length} best=${best}`);
+    if (best && texts.includes(best)) {
+      const item = items.nth(texts.indexOf(best));
+      await item.scrollIntoViewIfNeeded({ timeout: 2_000 }).catch(() => undefined);
+      await item.click({ timeout: 3_000 }).catch(() => undefined);
+      if (process.env.APPLY_DEBUG) console.log(`  toggle now: ${await toggle.getAttribute("aria-label").catch(() => "")}`);
+    }
+    else await page.keyboard.press("Escape").catch(() => undefined);
     return;
   }
   const combo = await control.evaluate((node: Element) => node.getAttribute("role") === "combobox" || node.hasAttribute("aria-autocomplete")).catch(() => false);
@@ -262,7 +306,10 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   const shoot = async () => {
     await snap();
   };
-  for (const answer of plan.answers) {
+  // Country first: changing it re-renders (and clears) the state/province picker on many forms.
+  const isCountry = (label: string) => /^\s*country\b(?!.*(citizen|code))/i.test(label);
+  const ordered = [...plan.answers.filter((a) => isCountry(a.label)), ...plan.answers.filter((a) => !isCountry(a.label))];
+  for (const answer of ordered) {
     mark(`answer ${answer.kind} ${answer.label.slice(0, 30)}`);
     if (answer.kind === "choice") {
       const inputs = page.locator(answer.id);

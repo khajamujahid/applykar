@@ -143,7 +143,7 @@ export async function tailorForApplication(
   const description = await fullDescription(app.jobId);
   const tailored = await tailorResume(base, { title: job.title, companyName: job.companyName, description, skillTags: job.skillTags });
   const pdf = await resumePdf(tailored.data, browser);
-  await db.insert(tailoredResumes).values({
+  await saveTailored({
     profileId: app.profileId,
     jobId: app.jobId,
     applicationId: app.id,
@@ -157,6 +157,13 @@ export async function tailorForApplication(
   const p = base.personalInformation;
   const filename = `${[p.firstName, p.lastName].filter(Boolean).join("_").replace(/[^\w-]+/g, "") || "Resume"}_Resume.pdf`;
   return { pdf, filename, score: tailored.matchScore };
+}
+
+/** One tailored resume per application: replace the previous one instead of piling up copies. */
+async function saveTailored(values: typeof tailoredResumes.$inferInsert) {
+  const db = getDb();
+  if (values.applicationId) await db.delete(tailoredResumes).where(eq(tailoredResumes.applicationId, values.applicationId));
+  await db.insert(tailoredResumes).values(values);
 }
 
 export async function latestTailored(applicationId: string) {
@@ -186,7 +193,7 @@ async function resumeForApplication(app: { id: string; profileId: string; jobId:
           const pdf = await resumePdf(tailored.data, browser);
           const text = pdf.length > 2000 && pdf.subarray(0, 5).toString() === "%PDF-";
           if (text) {
-            await db.insert(tailoredResumes).values({
+            await saveTailored({
               profileId: app.profileId,
               jobId: app.jobId,
               applicationId: app.id,

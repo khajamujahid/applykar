@@ -171,7 +171,13 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
   if (aiQ) {
     const tools = AI_TOOLS.filter((t) => mentions(corpus, t));
     if (options.length) return pick(tools.length ? "Yes" : "No");
-    return tools.length ? `Yes - ${tools.slice(0, 6).join(", ")} (LLMs, RAG and agentic workflows in day-to-day engineering work)` : "Yes";
+    const short = tools.length ? `Yes - ${tools.slice(0, 6).join(", ")} (LLMs, RAG and agentic workflows in day-to-day engineering work)` : "Yes";
+    // Open-ended AI prompts ("tell us about... how did you validate...") get a real example from the resume.
+    if (q.length > 90 && /tell|describe|explain|how/i.test(q)) {
+      const ex = bestBullets(`${q} llm rag genai agent evaluation guardrails`, ctx, 1)[0];
+      if (ex) return `${short.replace(/^Yes - /, "I use ")}. For example, as ${/^[aeiou]/i.test(ex.role) ? "an" : "a"} ${ex.role} at ${ex.company}, I ${sentence(ex.text)}.`.slice(0, 1200);
+    }
+    return short;
   }
   const whichQ = /which (one|ones)|if so,? which|what (tools|frameworks|languages|technologies)|list/i.test(q);
   const yesNoQ = /^(do|does|are|is|have|has|can|will|would)\b/i.test(q) || options.some((o) => /^(yes|no)$/i.test(o.trim()));
