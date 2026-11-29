@@ -155,3 +155,14 @@ describe("factual fields", () => {
     expect(autoAnswer("What is your favorite internal team codename at our company?", [], ctx)).toBeNull();
   });
 });
+
+import { sameValue } from "@/lib/apply/browser";
+describe("sameValue", () => {
+  it("accepts site formatting of phone numbers", () => {
+    expect(sameValue("347-736-5812", "3477365812")).toBe(true);
+    expect(sameValue("+1 347 736 5812", "3477365812")).toBe(true);
+    expect(sameValue("34773658123477365812", "3477365812")).toBe(false);
+    expect(sameValue("New Haven ", "new haven")).toBe(true);
+    expect(sameValue("Boston", "New Haven")).toBe(false);
+  });
+});

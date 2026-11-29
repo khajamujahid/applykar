@@ -68,18 +68,29 @@ export async function hasVerificationChallenge(page: Page): Promise<boolean> {
     const box = await node.boundingBox().catch(() => null);
     const src = (await node.getAttribute("src").catch(() => "")) || "";
     // The reCAPTCHA "I'm not a robot" anchor is ~304x78, so allow shorter frames for anchors/checkboxes.
-    const minHeight = /anchor|frame=checkbox/i.test(src) ? 70 : 80;
+    // Cloudflare Turnstile's "Verify you are human" box is ~300x65.
+    const minHeight = /turnstile|challenges\.cloudflare/i.test(src) ? 50 : /anchor|frame=checkbox/i.test(src) ? 70 : 80;
     if (!visible || !box || box.height < minHeight || box.width < 80) continue;
     if (/checkbox-invisible|size=invisible/i.test(src)) continue;
-    if (/bframe|frame=challenge|anchor|frame=checkbox/i.test(src) || box.height >= 150) {
+    if (/bframe|frame=challenge|anchor|frame=checkbox|turnstile|challenges\.cloudflare/i.test(src) || box.height >= 150) {
       lastChallenge = `${(src.match(/hcaptcha|recaptcha|turnstile|cloudflare/i)?.[0] ?? "captcha").toLowerCase()} ${/bframe|challenge/i.test(src) ? "puzzle" : "checkbox"} ${Math.round(box.width)}x${Math.round(box.height)}`;
       return true;
     }
   }
+  // Turnstile (Workable) renders inside a closed shadow root, so CSS cannot see the iframe: check frames directly.
+  for (const frame of page.frames()) {
+    const src = frame.url();
+    if (!/challenges\.cloudflare\.com\/.*turnstile|hcaptcha\.com\/captcha|recaptcha\/(api2|enterprise)\/(anchor|bframe)/i.test(src) || /size=invisible/i.test(src)) continue;
+    const el = await frame.frameElement().catch(() => null);
+    const box = el ? await el.boundingBox().catch(() => null) : null;
+    if (!box || box.width < 80 || box.height < 50) continue;
+    lastChallenge = `${(src.match(/hcaptcha|recaptcha|turnstile/i)?.[0] ?? "captcha").toLowerCase()} ${Math.round(box.width)}x${Math.round(box.height)}`;
+    return true;
+  }
   const widgets = page.locator(".h-captcha, .g-recaptcha:not([data-size='invisible']), .cf-turnstile");
   if ((await widgets.count()) === 0) return false;
   const box = await widgets.first().boundingBox().catch(() => null);
-  const shown = !!box && box.height >= 70 && box.width >= 80 && (await widgets.first().isVisible().catch(() => false));
+  const shown = !!box && box.height >= 50 && box.width >= 80 && (await widgets.first().isVisible().catch(() => false));
   if (shown) lastChallenge = "captcha widget";
   return shown;
 }
@@ -150,18 +161,30 @@ async function fillControl(page: Page, id: string, value: string, label?: string
   await control.fill(value).catch((e) => dbg(`fill err ${String(e).slice(0, 200)}`));
   dbg(`fill ${Date.now() - t1}ms`);
   const current = await control.inputValue().catch(() => "");
-  if (current !== value && label) {
+  if (!sameValue(current, value) && label) {
     // Generated ids (BambooHR "FabricTextField-91") change on re-render; find the field by its label instead.
     const byLabel = page.getByLabel(label.replace(/\s*\*$/, ""), { exact: false }).first();
     if (await byLabel.fill(value, { timeout: 2_000 }).then(() => true).catch(() => false)) {
-      if ((await byLabel.inputValue({ timeout: 1_000 }).catch(() => "")) === value) { dbg("filled by label"); return; }
+      if (sameValue(await byLabel.inputValue({ timeout: 1_000 }).catch(() => ""), value)) { dbg("filled by label"); return; }
     }
   }
-  if (current !== value) {
+  if (!sameValue(await control.inputValue().catch(() => ""), value)) {
     dbg(`value mismatch "${current}"`);
+    await control.fill("").catch(() => undefined);
     await control.click({ timeout: 2_000 }).catch(() => undefined);
     await control.pressSequentially(value, { delay: 0, timeout: 4_000 }).catch(() => undefined);
   }
+}
+
+/** Field shows our value, allowing site formatting (phone "347-736-5812" for "3477365812", spacing, case). */
+export function sameValue(current: string, value: string): boolean {
+  if (current === value) return true;
+  const digits = (v: string) => v.replace(/\D/g, "");
+  if (/^[\d\s()+.-]{7,}$/.test(value) && digits(value).length >= 7) {
+    const a = digits(current), b = digits(value);
+    return a === b || a === `1${b}` || b === `1${a}`;
+  }
+  return current.replace(/\s+/g, " ").trim().toLowerCase() === value.replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 export async function applyOnPage(page: Page, request: ApplyRequest, options?: { skipNavigation?: boolean }): Promise<ApplyResult> {
@@ -353,16 +376,7 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     await dismissOverlays(page);
     await submitBtn.click({ timeout: 8_000 });
   });
-  // Wait for the confirmation (or an inline error / code box / captcha) instead of a fixed sleep.
-  await page
-    .waitForFunction(
-      (re) =>
-        new RegExp(re, "i").test(document.body?.innerText ?? "") ||
-        !!document.querySelector("input[id^='security-input-'], input[name='code'], #verification_code, [aria-invalid='true'], iframe[src*='bframe'], iframe[src*='hcaptcha.com'][src*='challenge']"),
-      CONFIRM_RE.source,
-      { timeout: 20_000 },
-    )
-    .catch(() => undefined);
+  await waitForOutcome(page, submitBtn);
   // Greenhouse emails an 8-character security code into split boxes (security-input-0..7).
   const splitCode = page.locator("input[id^='security-input-']");
   if ((await splitCode.count()) > 0 && request.verification) {
@@ -405,6 +419,28 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     error: problems ? `The site did not accept the form: ${problems}` : "No confirmation appeared after submit.",
     answers: filled,
   };
+}
+
+/**
+ * After Submit: poll until the site confirms, asks for a code, shows a captcha, or the button is idle
+ * again with an error on the page. Uploads + invisible captcha checks can keep the button busy for a while.
+ */
+async function waitForOutcome(page: Page, submitBtn: ReturnType<Page["locator"]>) {
+  const start = Date.now();
+  const ERR = /is required|required field|too long|too short|is invalid|not valid|please (enter|select|provide|fill|complete|upload)|something went wrong|try again/i;
+  while (Date.now() - start < 60_000) {
+    await page.waitForTimeout(700);
+    const text = await page.locator("body").innerText({ timeout: 2_000 }).catch(() => "");
+    if (CONFIRM_RE.test(text)) return;
+    if ((await page.locator("input[id^='security-input-'], input[name='code'], #verification_code").count().catch(() => 0)) > 0) return;
+    if (page.isClosed()) return;
+    if (Date.now() - start > 3_000 && (await hasVerificationChallenge(page))) return;
+    const busy = await submitBtn
+      .evaluate((el) => (el as HTMLButtonElement).disabled || el.getAttribute("aria-busy") === "true" || el.getAttribute("aria-disabled") === "true" || !!el.querySelector("[class*='spin' i], [class*='load' i], [role='progressbar']"))
+      .catch(() => false);
+    if (!busy && Date.now() - start > 6_000 && ERR.test(text)) return;
+    if (!busy && Date.now() - start > 25_000) return;
+  }
 }
 
 const SUBMIT_TEXT = /^(submit( your)?( application)?|send( application)?|apply( now)?|complete application|finish)$/i;
@@ -451,6 +487,8 @@ async function formErrors(page: Page): Promise<string> {
         const t = (node.innerText || "").replace(/\s+/g, " ").trim();
         if (t && t.length < 140) out.add(t);
       });
+      const lines = (document.body?.innerText ?? "").split("\n").map((l) => l.trim());
+      for (const l of lines) if (l.length < 120 && /is required|too long|too short|is invalid|not valid|please (enter|select|provide|make|fill|complete|upload)/i.test(l)) out.add(l);
       return [...out].slice(0, 4).join("; ");
     })
     .catch(() => "");
