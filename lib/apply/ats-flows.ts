@@ -28,10 +28,13 @@ async function workdayAuthFields(page: Page, email: string, password: string) {
   if (await verify.isVisible().catch(() => false)) await verify.fill(password);
   const consent = scope.locator("[data-automation-id='createAccountCheckbox']").first();
   if (await consent.isVisible().catch(() => false)) await consent.check({ force: true });
-  const submit = scope
-    .getByRole("button", { name: /^(sign in|create account)$/i })
-    .or(scope.locator("[data-automation-id='createAccountSubmitButton'], [data-automation-id='signInSubmitButton'], button[type='submit']"))
-    .first();
+  // Prefer the form's own submit (the page header also has a "Sign In" button that opens a dialog).
+  const own = scope.locator("[data-automation-id='createAccountSubmitButton'], [data-automation-id='signInSubmitButton']").filter({ visible: true }).first();
+  const submit = (await own.count()) > 0
+    ? own
+    : (await verify.isVisible().catch(() => false))
+      ? scope.getByRole("button", { name: /^create account$/i }).first()
+      : scope.getByRole("button", { name: /^sign in$/i }).last();
   await submit.click({ force: true });
   await page.locator("[data-automation-id='pageFooterNextButton'], [data-automation-id='bottom-navigation-next-button']").first().waitFor({ timeout: 12_000 }).catch(() => undefined);
   await page.waitForTimeout(1500);
@@ -295,6 +298,8 @@ async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<strin
 }
 
 export async function applyWorkday(page: Page, request: ApplyRequest): Promise<ApplyResult> {
+  // Multi-step account flows render slowly; the 6s fast-fill default is too short here.
+  page.setDefaultTimeout(20_000);
   await page.goto(request.url, { waitUntil: "domcontentloaded", timeout: 60_000 });
   const apply = page.locator("[data-automation-id='adventureButton']").first();
   const found = await apply.waitFor({ timeout: 20_000 }).then(() => true).catch(() => false);
@@ -342,6 +347,7 @@ export async function applyWorkday(page: Page, request: ApplyRequest): Promise<A
       if (await link.isVisible().catch(() => false)) await link.click();
     }
     await workdayAuthFields(page, request.applicant?.email ?? "", password);
+    if (process.env.APPLY_DEBUG) console.log("workday after create:", (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 1500));
     const accountErrors = ((await page.locator("[data-automation-id='errorMessage'], [data-automation-id='errorBanner'], [data-automation-id='errorList']").allInnerTexts().catch(() => [])) as string[]).join(" ");
     const stillOnAccount = await page.locator("[data-automation-id='password']").first().isVisible().catch(() => false)
       && !(await page.locator("[data-automation-id='pageFooterNextButton'], [data-automation-id='bottom-navigation-next-button']").first().isVisible().catch(() => false));
@@ -434,6 +440,8 @@ async function icimsFrame(page: Page) {
 }
 
 export async function applyIcims(page: Page, request: ApplyRequest): Promise<ApplyResult> {
+  // Multi-step account flows render slowly; the 6s fast-fill default is too short here.
+  page.setDefaultTimeout(20_000);
   const url = new URL(request.url);
   const match = /\/jobs\/(\d+)\//.exec(url.pathname);
   const loginUrl = match ? `${url.origin}/jobs/${match[1]}/login` : request.url;

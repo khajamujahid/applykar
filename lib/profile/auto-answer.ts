@@ -121,6 +121,20 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
   if (/(current|previous|most recent|present) (or (current|previous) )?(employer|company)/i.test(q)) return current?.company ? pick(current.company) : null;
   if (/(current|previous|most recent|present) (or (current|previous) )?(job )?(title|position|role)/i.test(q)) return current?.role ? pick(current.role) : null;
   if (/\breferr?(ed|al)?\b.*\byou\b|\bwho referred\b|referred by|employee referral/i.test(q)) return options.length ? pick("No") : yesNoStart(q) ? "No" : null;
+  // Degree dropdowns: the highest degree on the resume, matched to the site's wording.
+  if (/^degree\b|highest (level of )?(education|degree)|degree (level|type|obtained|earned)|education level/i.test(q)) {
+    const degrees = (ctx.resume?.education ?? []).map((e) => e.degree || "");
+    const level = degrees.some((d) => /doctor|ph\.?d/i.test(d)) ? "doctor|ph\\.?d" : degrees.some((d) => /master|m\.?s\b|mba/i.test(d)) ? "master|m\\.?s\\b|mba" : degrees.some((d) => /bachelor|b\.?s\b|b\.?tech|b\.?e\b/i.test(d)) ? "bachelor|b\\.?s\\b" : "";
+    if (!level) return null;
+    if (!options.length) return degrees[0] ?? null;
+    return options.find((o) => new RegExp(level, "i").test(o)) ?? null;
+  }
+  // Security clearance: only claim one the resume states.
+  if (/clearance/i.test(q) && !/clearance/i.test(corpus)) {
+    const none = options.find((o) => /^(none|n\/?a|not applicable|no( clearance)?|i do not have)/i.test(o.trim()));
+    if (options.length) return none ?? (options.some((o) => /^no$/i.test(o.trim())) ? pick("No") : null);
+    return yesNoStart(q) ? "No" : "None";
+  }
   // Applies to minors only; he is an adult, so "not applicable" when offered, else Yes.
   if (/under (the age of )?18/i.test(q)) {
     const na = options.find((o) => /n\/?a\b|not applicable|over 18|i am 18/i.test(o));

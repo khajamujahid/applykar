@@ -166,3 +166,18 @@ describe("sameValue", () => {
     expect(sameValue("Boston", "New Haven")).toBe(false);
   });
 });
+
+describe("degree", () => {
+  it("matches the resume degree to the options", () => {
+    const top = ctx.resume!.education[0]!.degree;
+    const want = /master/i.test(top) ? "Master's Degree" : "Bachelor's Degree";
+    expect(autoAnswer("Degree", ["High School", "Bachelor's Degree", "Master's Degree", "Doctorate"], ctx)).toBe(want);
+  });
+});
+
+describe("clearance", () => {
+  it("never claims a clearance the resume lacks", () => {
+    expect(autoAnswer("If you have a clearance, what agency is it affiliated with?", ["DoD", "DOE", "None / Not applicable"], ctx)).toBe("None / Not applicable");
+    expect(autoAnswer("Do you have an active security clearance?", [], ctx)).toBe("No");
+  });
+});
