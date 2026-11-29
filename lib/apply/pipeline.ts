@@ -313,7 +313,8 @@ export async function processApplication(
         return "ready_for_review";
       }
       if (isHumanChallenge(result.error, result.proofNote, result.missing)) {
-        await addEvent(app.id, "needs_info", "Needs you: captcha. Open the job and finish it yourself. Applykar will not bypass it.", {
+        const where = result.error?.match(/captcha (before submit|after Submit was clicked) \(([^)]*)\)/);
+        await addEvent(app.id, "needs_info", `Needs you: captcha${where ? ` (${where[1]}: ${where[2]})` : ""}. Open the job and finish it yourself. Applykar will not bypass it.`, {
           ...common,
           status: "needs_info",
           missing: [CAPTCHA_MISSING],

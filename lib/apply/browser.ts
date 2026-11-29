@@ -48,12 +48,17 @@ export type ApplyResult = {
 
 
 /** True when a visible CAPTCHA / bot-check puzzle is on the page. Invisible badges are ignored. */
+export let lastChallenge = "";
 export async function hasVerificationChallenge(page: Page): Promise<boolean> {
+  lastChallenge = "";
   for (const frame of page.frames()) {
     const body = frame.locator("body");
     const text = await body.innerText().catch(() => "");
     if (!/click the \w+ matching|please complete the security check|verify you are (a )?human|i am not a robot/i.test(text)) continue;
-    if (await body.isVisible().catch(() => false)) return true;
+    if (await body.isVisible().catch(() => false)) {
+      lastChallenge = "challenge text";
+      return true;
+    }
   }
   const iframes = page.locator("iframe[src*='hcaptcha'], iframe[src*='recaptcha'], iframe[src*='turnstile'], iframe[src*='challenges.cloudflare']");
   const count = await iframes.count();
@@ -63,15 +68,20 @@ export async function hasVerificationChallenge(page: Page): Promise<boolean> {
     const box = await node.boundingBox().catch(() => null);
     const src = (await node.getAttribute("src").catch(() => "")) || "";
     // The reCAPTCHA "I'm not a robot" anchor is ~304x78, so allow shorter frames for anchors/checkboxes.
-    const minHeight = /anchor|frame=checkbox/i.test(src) ? 60 : 80;
+    const minHeight = /anchor|frame=checkbox/i.test(src) ? 70 : 80;
     if (!visible || !box || box.height < minHeight || box.width < 80) continue;
-    if (/checkbox-invisible/i.test(src)) continue;
-    if (/bframe|frame=challenge|anchor|frame=checkbox/i.test(src) || box.height >= 150) return true;
+    if (/checkbox-invisible|size=invisible/i.test(src)) continue;
+    if (/bframe|frame=challenge|anchor|frame=checkbox/i.test(src) || box.height >= 150) {
+      lastChallenge = `${(src.match(/hcaptcha|recaptcha|turnstile|cloudflare/i)?.[0] ?? "captcha").toLowerCase()} ${/bframe|challenge/i.test(src) ? "puzzle" : "checkbox"} ${Math.round(box.width)}x${Math.round(box.height)}`;
+      return true;
+    }
   }
   const widgets = page.locator(".h-captcha, .g-recaptcha:not([data-size='invisible']), .cf-turnstile");
   if ((await widgets.count()) === 0) return false;
   const box = await widgets.first().boundingBox().catch(() => null);
-  return !!box && box.height >= 60 && box.width >= 80 && (await widgets.first().isVisible().catch(() => false));
+  const shown = !!box && box.height >= 70 && box.width >= 80 && (await widgets.first().isVisible().catch(() => false));
+  if (shown) lastChallenge = "captcha widget";
+  return shown;
 }
 
 const readInPage = new Function(readFileSync(fileURLToPath(new URL("./read-questions.js", import.meta.url)), "utf8")) as () => FormQuestion[];
@@ -324,7 +334,7 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   }
   if (await hasVerificationChallenge(page)) {
     await shoot();
-    return challengeResult(screenshotPath, undefined, filled);
+    return challengeResult(screenshotPath, `The form shows a captcha before submit (${lastChallenge}). Applykar will not bypass it.`, filled);
   }
   await dismissOverlays(page);
   const submitBtn = await findSubmitButton(page);
@@ -383,7 +393,9 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   if (CONFIRM_RE.test(after)) {
     return { status: "applied", missing: [], proofNote: after.slice(0, 500), screenshotPath, answers: filled };
   }
-  if (await hasVerificationChallenge(page)) return challengeResult(screenshotPath, undefined, filled);
+  if (await hasVerificationChallenge(page)) {
+    return challengeResult(screenshotPath, `The site showed a captcha after Submit was clicked (${lastChallenge}). Applykar will not bypass it.`, filled);
+  }
   const problems = await formErrors(page);
   return {
     status: "failed",
