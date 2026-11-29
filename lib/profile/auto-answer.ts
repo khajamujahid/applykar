@@ -114,6 +114,14 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
   }))];
 
   if (/date available|available start|start date|earliest.*(start|date)|when can you (start|begin)/i.test(q)) return pick(options.length ? "Immediately" : isoPlusDays(14));
+  // "Do you have 3+ years of X?" -> Yes/No against the computed years (not a number).
+  const minYears = q.match(/^(do|does|have|are)\b.*?(\d+)\+?\s*(?:or more\s*)?years?/i);
+  if (minYears) {
+    const skill = found[0];
+    const years = skill ? skillYears(skill, ctx) : totalYears(ctx);
+    if (years == null) return null;
+    return pick(years >= Number(minYears[2]) ? "Yes" : "No");
+  }
   if (/how many years|years of (experience|exp)|years.*experience/i.test(q)) {
     const skill = found[0];
     const years = skill ? skillYears(skill, ctx) : totalYears(ctx);
@@ -148,6 +156,13 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     }
     if (whichQ) return found.length ? `Yes - ${found.join(", ")}` : "No";
     return found.length ? `Yes - ${found.join(", ")}` : "No";
+  }
+  if (yesNoQ && !terms.length) {
+    // Yes/no about a topic: Yes only when real resume lines cover it, else an honest No.
+    const best = bestBullets(q, ctx, 1)[0];
+    const overlap = best ? low(best.text).split(/[^a-z0-9]+/).filter((t) => t.length > 4 && low(q).includes(t)).length : 0;
+    if (options.length && !options.every((o) => /^(yes|no)/i.test(o.trim()) || !o.trim())) return null;
+    return pick(overlap >= 2 ? "Yes" : "No");
   }
   if (options.length) {
     // Unknown dropdown: the option that the resume supports most, never a guess between unrelated choices.

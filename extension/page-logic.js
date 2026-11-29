@@ -98,7 +98,7 @@
     { key: "address_line2", pattern: /address line ?2|apartment|\bapt\b|\bsuite\b/i },
     { key: "location", pattern: /^location\b|current location|where are you (currently )?(located|based)|location \(city\)/i },
     { key: "city", pattern: /\bcity\b|\btown\b/i },
-    { key: "state_region", pattern: /^state\b|state\/province|province|^region$|state of residence|what state|which (u\.?s\.?|us) state/i },
+    { key: "state_region", pattern: /^(home |current |residential )?state\b|state\/province|province|^region$|state of residence|\bhome state\b|what state|which (u\.?s\.?|us) state/i },
     { key: "postal_code", pattern: /postal|\bzip\b/i },
     { key: "country", pattern: /^country$|country of residence|^country \(|current country|^country\/region$/i },
     { key: "linkedin", pattern: /linked ?in/i },

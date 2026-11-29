@@ -130,3 +130,12 @@ describe("address + confirmation", () => {
     for (const t of ["Submit application", "Please fix the errors below", "Apply for this job"]) expect(CONFIRM_RE.test(t)).toBe(false);
   });
 });
+
+describe("yes/no topic questions", () => {
+  it("answers N+ years and unknown topics honestly", () => {
+    expect(autoAnswer("Do you have 3+ years of experience with Python?", [], ctx)).toBe("Yes");
+    expect(autoAnswer("Do you have 10+ years of experience with Python?", ["Yes", "No"], ctx)).toBe("No");
+    expect(autoAnswer("Do you have familiarity with public health or infectious disease data?", [], ctx)).toBe("No");
+    expect(autoAnswer("Have you worked on claims workflows with low latency?", [], ctx)).toBe("Yes");
+  });
+});

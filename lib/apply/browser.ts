@@ -61,15 +61,17 @@ export async function hasVerificationChallenge(page: Page): Promise<boolean> {
     const node = iframes.nth(i);
     const visible = await node.isVisible().catch(() => false);
     const box = await node.boundingBox().catch(() => null);
-    if (!visible || !box || box.height < 80 || box.width < 80) continue;
     const src = (await node.getAttribute("src").catch(() => "")) || "";
+    // The reCAPTCHA "I'm not a robot" anchor is ~304x78, so allow shorter frames for anchors/checkboxes.
+    const minHeight = /anchor|frame=checkbox/i.test(src) ? 60 : 80;
+    if (!visible || !box || box.height < minHeight || box.width < 80) continue;
     if (/checkbox-invisible/i.test(src)) continue;
     if (/bframe|frame=challenge|anchor|frame=checkbox/i.test(src) || box.height >= 150) return true;
   }
   const widgets = page.locator(".h-captcha, .g-recaptcha:not([data-size='invisible']), .cf-turnstile");
   if ((await widgets.count()) === 0) return false;
   const box = await widgets.first().boundingBox().catch(() => null);
-  return !!box && box.height >= 80 && box.width >= 80 && (await widgets.first().isVisible().catch(() => false));
+  return !!box && box.height >= 60 && box.width >= 80 && (await widgets.first().isVisible().catch(() => false));
 }
 
 const readInPage = new Function(readFileSync(fileURLToPath(new URL("./read-questions.js", import.meta.url)), "utf8")) as () => FormQuestion[];
@@ -324,12 +326,29 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     await shoot();
     return challengeResult(screenshotPath, undefined, filled);
   }
-  const submitBtn = page.locator("button[type='submit'], input[type='submit'], button:has-text('Submit application'), button:has-text('Submit Application'), button:has-text('Submit')").first();
-  await submitBtn.click({ timeout: 10_000 });
-  // Wait for the confirmation (or an inline error / code box) instead of a fixed sleep.
+  await dismissOverlays(page);
+  const submitBtn = await findSubmitButton(page);
+  if (!submitBtn) {
+    await shoot();
+    return { status: "failed", missing: [], proofNote: null, screenshotPath, error: "Could not find the form's submit button.", answers: filled };
+  }
+  await submitBtn.scrollIntoViewIfNeeded({ timeout: 3_000 }).catch(() => undefined);
+  if (process.env.APPLY_TRIAL === "1") {
+    // Test mode: prove the button is clickable without submitting.
+    const ok = await submitBtn.click({ trial: true, timeout: 5_000 }).then(() => true).catch((e: Error) => e.message.split("\n")[0]);
+    return { status: ok === true ? "ready" : "failed", missing: [], proofNote: `trial click: ${ok === true ? "clickable" : ok}`, screenshotPath, answers: filled };
+  }
+  await submitBtn.click({ timeout: 8_000 }).catch(async () => {
+    // A late cookie bar or sticky footer can cover the button: clear overlays and retry once.
+    await dismissOverlays(page);
+    await submitBtn.click({ timeout: 8_000 });
+  });
+  // Wait for the confirmation (or an inline error / code box / captcha) instead of a fixed sleep.
   await page
     .waitForFunction(
-      (re) => new RegExp(re, "i").test(document.body?.innerText ?? "") || !!document.querySelector("input[id^='security-input-'], input[name='code'], #verification_code, [aria-invalid='true']"),
+      (re) =>
+        new RegExp(re, "i").test(document.body?.innerText ?? "") ||
+        !!document.querySelector("input[id^='security-input-'], input[name='code'], #verification_code, [aria-invalid='true'], iframe[src*='bframe'], iframe[src*='hcaptcha.com'][src*='challenge']"),
       CONFIRM_RE.source,
       { timeout: 20_000 },
     )
@@ -364,5 +383,64 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   if (CONFIRM_RE.test(after)) {
     return { status: "applied", missing: [], proofNote: after.slice(0, 500), screenshotPath, answers: filled };
   }
-  return { status: "failed", missing: [], proofNote: after.slice(0, 500), screenshotPath, error: "No confirmation appeared after submit." };
+  if (await hasVerificationChallenge(page)) return challengeResult(screenshotPath, undefined, filled);
+  const problems = await formErrors(page);
+  return {
+    status: "failed",
+    missing: [],
+    proofNote: after.slice(0, 500),
+    screenshotPath,
+    error: problems ? `The site did not accept the form: ${problems}` : "No confirmation appeared after submit.",
+    answers: filled,
+  };
+}
+
+const SUBMIT_TEXT = /^(submit( your)?( application)?|send( application)?|apply( now)?|complete application|finish)$/i;
+
+/** The visible submit control: a text-matched button first, else a visible type=submit. */
+async function findSubmitButton(page: Page) {
+  const buttons = page.locator("button:visible, input[type='submit']:visible, [role='button']:visible");
+  const count = Math.min(await buttons.count(), 80);
+  let typed: number | null = null;
+  for (let i = count - 1; i >= 0; i -= 1) {
+    const info = await buttons
+      .nth(i)
+      .evaluate((el) => ({ text: ((el as HTMLInputElement).value || el.textContent || "").replace(/\s+/g, " ").trim(), type: el.getAttribute("type") }))
+      .catch(() => null);
+    if (!info) continue;
+    if (SUBMIT_TEXT.test(info.text)) return buttons.nth(i);
+    if (info.type === "submit" && typed === null && !/search|subscribe|sign in|log ?in/i.test(info.text)) typed = i;
+  }
+  return typed === null ? null : buttons.nth(typed);
+}
+
+/** Close cookie bars and similar overlays that sit on top of the submit button. */
+async function dismissOverlays(page: Page) {
+  const choice = page.locator("button:visible, a[role='button']:visible").filter({ hasText: /^(decline all|reject all|accept all|accept( cookies)?|got it|i agree|ok)$/i });
+  const n = Math.min(await choice.count().catch(() => 0), 3);
+  for (let i = 0; i < n; i += 1) await choice.first().click({ timeout: 1_500 }).catch(() => undefined);
+}
+
+/** Short text describing visible validation errors after a rejected submit. */
+async function formErrors(page: Page): Promise<string> {
+  const text = await page
+    .evaluate(() => {
+      const out = new Set<string>();
+      const nodes = document.querySelectorAll("[aria-invalid='true'], [role='alert'], .error, .error-message, [class*='error' i], [class*='invalid' i]");
+      nodes.forEach((el) => {
+        const node = el as HTMLElement;
+        if (!node.offsetParent) return;
+        if (node.matches("input, select, textarea")) {
+          const id = node.id;
+          const label = (id && document.querySelector(`label[for='${id}']`)?.textContent) || node.getAttribute("aria-label") || node.getAttribute("name") || "";
+          if (label.trim()) out.add(`${label.replace(/\s+/g, " ").trim().slice(0, 60)} needs a value`);
+          return;
+        }
+        const t = (node.innerText || "").replace(/\s+/g, " ").trim();
+        if (t && t.length < 140) out.add(t);
+      });
+      return [...out].slice(0, 4).join("; ");
+    })
+    .catch(() => "");
+  return text;
 }
