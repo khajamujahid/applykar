@@ -66,6 +66,20 @@ export function answerFor(label: string, answers: AnswerRecord[], applicant?: Ap
   return { key, value };
 }
 
+/** "12/13/2026", "2026-12-13", "Immediately", "2 weeks" -> a Date (start-date style answers). */
+function parseDateish(value: string | null | undefined): Date | null {
+  if (!value) return null;
+  const v = value.trim();
+  let m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(v);
+  if (m) return new Date(Number(m[3]), Number(m[1]) - 1, Number(m[2]));
+  m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v);
+  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const weeks = /(\d+)\s*weeks?/i.exec(v);
+  if (weeks || /immediate|asap|now/i.test(v)) return new Date(Date.now() + (weeks ? Number(weeks[1]) * 7 : 14) * 86_400_000);
+  const parsed = Date.parse(v);
+  return Number.isNaN(parsed) ? null : new Date(parsed);
+}
+
 /** Maps form labels to saved answers. Required unknowns are flagged and block submit. */
 export function planForm(questions: FormQuestion[], answers: AnswerRecord[], applicant?: Applicant, auto?: AutoAnswerer): ApplyPlan {
   const planned: PlannedAnswer[] = [];
@@ -78,6 +92,18 @@ export function planForm(questions: FormQuestion[], answers: AnswerRecord[], app
     if (question.kind === "file" || /resume|curriculum vitae|\bcv\b/i.test(label)) {
       resume = true;
       continue;
+    }
+    // One box of a split date: answer the whole question, then take that part.
+    const part = /^(.*)\s\((month|day|year)\)$/i.exec(label);
+    if (part) {
+      const base = part[1];
+      const saved = answerFor(base, answers, applicant).value ?? (auto ? auto(base, [], "text") : null);
+      const date = parseDateish(saved);
+      if (date) {
+        const value = part[2].toLowerCase() === "month" ? String(date.getMonth() + 1).padStart(2, "0") : part[2].toLowerCase() === "day" ? String(date.getDate()).padStart(2, "0") : String(date.getFullYear());
+        planned.push({ id: question.id, label, value, kind: "text" });
+        continue;
+      }
     }
     const found = answerFor(label, answers, applicant);
     const raw = found.value;
