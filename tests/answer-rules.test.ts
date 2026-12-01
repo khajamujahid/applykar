@@ -149,3 +149,30 @@ describe("(e) autoAnswer leaves consent questions blank", () => {
     ]) expect(autoAnswer(q, ["Yes", "No"], ctx)).toBeNull();
   });
 });
+
+describe("ATS re-test round 6", () => {
+  const saved = (map: Record<string, string>) => (key: string) => map[key] ?? null;
+  it("#37 never defaults essential-functions / accommodation questions", () => {
+    const q = "Can you perform all of the essential functions of this role with or without reasonable accommodations?";
+    expect(ruleAnswer(q, ["Yes", "No"], saved({}))).toMatchObject({ leave: true });
+    expect(ruleAnswer(q, ["Yes", "No"], saved({ essential_functions: "Yes" }))).toEqual({ value: "Yes" });
+  });
+  it("#38 school question takes the saved school", () => {
+    expect(ruleAnswer("Please indicate the school in which you received your highest level of education.", [], saved({ school: "Test University" }))).toEqual({ value: "Test University" });
+  });
+  it("#40 background consent is left with its own reason", () => {
+    expect(ruleAnswer("Do you consent to a background check as part of the screening process?", ["Yes", "No"], saved({}))).toEqual({ leave: true, reason: "background check consent" });
+  });
+  it("#42 policy acknowledgments are left for him", () => {
+    expect(ruleAnswer("We are a smoke-free and drug-free workplace. Are you able to abide by these policies?", ["Yes", "No"], saved({}))).toMatchObject({ leave: true });
+    expect(ruleAnswer("Our appearance policy limits visible piercings and tattoos. Are you able to abide by these policies?", ["Yes", "No"], saved({}))).toMatchObject({ leave: true });
+  });
+});
+
+describe("ATS re-test round 6 (Workday HCP)", () => {
+  it("#32 answers None of the above to HCP tracking", () => {
+    const q = "State and federal law require Abbott to track and report certain payments and transfers of value provided to certain health care professionals (HCPs) in connection with recruiting. Are you: (A) A physician (B) a Massachusetts-licensed prescriber or (C) None of the above.";
+    expect(ruleAnswer(q, [], () => null)).toEqual({ value: "None of the above" });
+    expect(ruleAnswer(q, ["(A) Physician", "(B) Prescriber", "(C) None of the above"], () => null)).toEqual({ value: "(C) None of the above" });
+  });
+});

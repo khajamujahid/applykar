@@ -112,6 +112,7 @@ export async function hasVerificationChallenge(page: Page): Promise<boolean> {
 }
 
 const readInPage = new Function(readFileSync(fileURLToPath(new URL("./read-questions.js", import.meta.url)), "utf8")) as () => FormQuestion[];
+const requiredInPage = new Function(readFileSync(fileURLToPath(new URL("./required-fields.js", import.meta.url)), "utf8")) as () => string[];
 
 export async function readQuestions(page: Page, _source: ApplySource): Promise<FormQuestion[]> {
   const questions = await page.evaluate(readInPage);
@@ -234,7 +235,7 @@ async function fillControl(page: Page, id: string, value: string, label?: string
       return;
     }
   }
-  value = await fieldValue(control, value);
+  value = await fieldValue(control, value, label);
   const t1 = Date.now();
   await control.fill(value).catch((e) => dbg(`fill err ${String(e).slice(0, 200)}`));
   dbg(`fill ${Date.now() - t1}ms`);
@@ -249,6 +250,9 @@ async function fillControl(page: Page, id: string, value: string, label?: string
   if (!sameValue(await control.inputValue().catch(() => ""), value)) {
     dbg(`value mismatch "${current}"`);
     await control.fill("").catch(() => undefined);
+    // #41: masked inputs ignore fill(""); select all and delete so typing never appends to a stale value.
+    await control.press("ControlOrMeta+a").catch(() => undefined);
+    await control.press("Backspace").catch(() => undefined);
     // Type only if this control really has focus. On hidden duplicates (Taleo keeps a second #firstName etc.) focus
     // silently fails and keystrokes would land in whatever field is focused, e.g. "email" + name + phone digits.
     const clicked = await control.click({ timeout: 2_000 }).then(() => true).catch(() => false);
@@ -266,14 +270,25 @@ export function singleFigure(value: string): string | null {
 }
 
 /** Reshape a saved answer for the input it goes into: one figure for numeric fields, ISO dates for date inputs. */
-async function fieldValue(control: import("playwright-core").Locator, value: string): Promise<string> {
+async function fieldValue(control: import("playwright-core").Locator, value: string, label?: string): Promise<string> {
+  // #41: a desired-pay box gets one figure; "$65 per hour or higher (C2C)" typed into a digit mask becomes "652".
+  if (label && /(desired|expected|target|minimum)\b.{0,40}(compensation|salary|pay|rate)|hourly (rate|compensation|pay)|rate per hour|pay rate/i.test(label) && !/explain|describe|why|comment/i.test(label) && /\d/.test(value) && /[a-z]/i.test(value.replace(/\b(k|usd)\b/gi, ""))) {
+    const one = singleFigure(value);
+    if (one) return one;
+  }
   const info = await control
     .evaluate((node: Element) => {
       const el = node as HTMLInputElement;
-      return { type: (el.getAttribute("type") || "").toLowerCase(), mode: (el.getAttribute("inputmode") || "").toLowerCase(), pattern: el.getAttribute("pattern") || "", name: `${el.name || ""} ${el.id || ""}` };
+      return { intl: Boolean(el.closest(".PhoneInput, [class*='PhoneInput'], .iti, .intl-tel-input, [class*='phone-input' i], [class*='PhoneNumber' i]")) || /phone/i.test(`${el.name || ""} ${el.id || ""}`) && Boolean(el.parentElement?.parentElement?.querySelector("select, [class*='country' i], [class*='flag' i]")), type: (el.getAttribute("type") || "").toLowerCase(), mode: (el.getAttribute("inputmode") || "").toLowerCase(), pattern: el.getAttribute("pattern") || "", name: `${el.name || ""} ${el.id || ""}` };
     })
     .catch(() => null);
   if (!info) return value;
+  // #39: international phone widgets read a bare 10-digit number as "+20 …" (Egypt). Give the US code explicitly.
+  if (info.intl && (info.type === "tel" || /phone/i.test(info.name)) && !value.trim().startsWith("+")) {
+    const d = value.replace(/\D/g, "");
+    if (d.length === 10) return `+1 ${d.slice(0, 3)} ${d.slice(3, 6)} ${d.slice(6)}`;
+    if (d.length === 11 && d.startsWith("1")) return `+1 ${d.slice(1, 4)} ${d.slice(4, 7)} ${d.slice(7)}`;
+  }
   if (info.type === "date") {
     const d = /immediate|asap|now/i.test(value) ? new Date(Date.now() + 14 * 86_400_000) : /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.test(value) ? new Date(value) : null;
     if (d && !Number.isNaN(d.getTime())) return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -292,6 +307,50 @@ export function sameValue(current: string, value: string): boolean {
     return a === b || a === `1${b}` || b === `1${a}`;
   }
   return current.replace(/\s+/g, " ").trim().toLowerCase() === value.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+export const ACCOUNT_MISSING = "Needs you: account sign-in";
+
+/** "Email this job to a friend/colleague" style widgets that sit on listing pages. Never fill these. */
+export function isNotApplicationField(label: string): boolean {
+  return /(friend|colleague)[’']?s?\s+(e-?mail|name|address)|your friend|e-?mail (a |this )?(job )?to (a )?(friend|colleague)|send (this )?job to/i.test(label);
+}
+
+export function closedPage(text: string): boolean {
+  return /couldn'?t find anything here|no longer (available|accepting|open)|(posting|job|position) (has been |was )?(closed|filled|removed)|page not found|\b404\b|cannot be viewed at this time|(has either been |been )deleted or is no longer available/i.test(text);
+}
+
+/** Visible password prompt = account wall. Clicks a guest option when offered. */
+async function accountWall(page: Page): Promise<"none" | "guest" | "login"> {
+  const pw = page.locator("input[type='password']:visible");
+  if ((await pw.count().catch(() => 0)) === 0) return "none";
+  const guestRe = /continue as (a )?guest|apply as (a )?guest|guest (apply|application)|apply without (an )?account/i;
+  const guest = page.getByRole("checkbox", { name: guestRe }).or(page.getByRole("radio", { name: guestRe })).or(page.getByRole("button", { name: guestRe })).or(page.getByRole("link", { name: guestRe })).or(page.locator("input[type='button'], input[type='submit'], label").filter({ hasText: guestRe })).first();
+  let target = guest;
+  if ((await guest.count().catch(() => 0)) === 0) {
+    const byValue = page.locator("input[type='button'][value*='guest' i], input[type='submit'][value*='guest' i], input[type='radio'][value*='guest' i]").first();
+    if ((await byValue.count().catch(() => 0)) === 0) return "login";
+    target = byValue;
+  }
+  await target.click({ timeout: 5_000 }).catch(() => undefined);
+  await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => undefined);
+  await page.waitForTimeout(1_500).catch(() => undefined);
+  // A guest radio may need a Continue/Next click.
+  if ((await page.locator("input[type='password']:visible").count().catch(() => 0)) > 0) {
+    const next = page.getByRole("button", { name: /^(continue|next|get started)$/i }).first();
+    if (await next.count().catch(() => 0)) {
+      await next.click({ timeout: 5_000 }).catch(() => undefined);
+      await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => undefined);
+      await page.waitForTimeout(1_500).catch(() => undefined);
+    }
+  }
+  // Still asking for a new password? Taleo keeps the password fields optional on guest; only fail if nothing changed.
+  return "guest";
+}
+
+/** Labels of visible required controls that are still empty. Covers react-select comboboxes via their required dummy input. */
+export async function emptyRequiredFields(page: Page): Promise<string[]> {
+  return page.evaluate(requiredInPage);
 }
 
 export async function applyOnPage(page: Page, request: ApplyRequest, options?: { skipNavigation?: boolean }): Promise<ApplyResult> {
@@ -321,17 +380,20 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
     await page.waitForTimeout(300).catch(() => undefined);
     // SmartRecruiters / Workable / BambooHR often show a posting first; open the apply form.
-    const preview = await readQuestions(page, request.source);
+    const preview = (await readQuestions(page, request.source)).filter((q) => !isNotApplicationField(q.label));
     const hasIdentity = preview.some((question) => /email|first name|full name|^name\b/i.test(question.label));
     if (!hasIdentity) {
-      const apply = page.locator("a, button, [role='button'], input[type='button'], input[type='submit']").filter({ hasText: /interested|get started|continue as guest|apply now|apply for this job|apply for this position|apply to (this )?(position|job|role)|start application|^apply$/i }).first();
+      const clickables = page.locator("a, button, [role='button'], input[type='button'], input[type='submit']");
+      const specific = clickables.filter({ hasText: /interested|get started|continue as (a )?guest|apply as (a )?guest|apply now|apply for this job|apply for this position|apply to (this )?(position|job|role)|start application|^apply$/i }).first();
+      // Bare "Apply" buttons with padded text (SuccessFactors) only when no specific apply control exists.
+      const apply = (await specific.count().catch(() => 0)) ? specific : clickables.filter({ hasText: /^\s*apply\s*$/i }).filter({ visible: true }).first();
       if (await apply.count()) {
         // Stay in this tab so Cloudflare / session cookies from the posting page are kept.
         await page.evaluate(() => document.querySelectorAll("a[target]").forEach((a) => a.setAttribute("target", "_self")));
         await apply.click({ force: true }).catch(() => undefined);
         // Done as soon as an identity field shows up (some boards change URL, some open the form in place).
         await page
-          .locator("input[type='email'], input[name*='email' i], input[id*='email' i], input[name*='first' i], input[id*='firstName' i]")
+          .locator("input[type='email'], input[name*='email' i], input[id*='email' i], input[name*='first' i], input[id*='firstName' i], input[type='password']")
           .first()
           .waitFor({ state: "visible", timeout: 20_000 })
           .catch(() => undefined);
@@ -340,7 +402,24 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     }
   }
   mark("form ready");
-  const questions = await readQuestions(page, request.source);
+  // Account walls (Taleo register step, SuccessFactors sign-in): take guest apply when offered, else stop fast.
+  const wall = await accountWall(page);
+  if (wall === "login") {
+    return {
+      status: "skipped",
+      missing: [ACCOUNT_MISSING],
+      proofNote: "Needs you: account. The career site wants you to sign in or create an account before applying, and offers no guest option. Applykar does not create accounts for you. Open the job link to apply.",
+      screenshotPath: null,
+      error: "The career site requires an account sign-in before the application form.",
+    };
+  }
+  // On the guest path the account password boxes stay on the page but are not needed.
+  const questions = (await readQuestions(page, request.source)).filter((q) => !isNotApplicationField(q.label) && !(wall === "guest" && /password/i.test(q.label)));
+  if (questions.length > 0 && (request.source === "successfactors" || request.source === "taleo") && !questions.some((q) => /e-?mail|first name|full name|last name|^name\b|your name/i.test(q.label))) {
+    const text = await pageText(page);
+    if (closedPage(text)) return { status: "failed", missing: [], proofNote: null, screenshotPath: null, error: "This job posting is closed or was removed by the employer." };
+    return { status: "failed", missing: [], proofNote: null, screenshotPath: null, error: `No application form was found (the page only had: ${questions.slice(0, 3).map((q) => q.label.slice(0, 40)).join("; ")}).` };
+  }
   mark(`read ${questions.length} questions`);
   if (questions.some((q) => isTypedHumanCheck(q.label))) {
     return challengeResult(null, "The form asks you to type a phrase to prove you are a person. Applykar will not auto-fill or bypass it.");
@@ -348,7 +427,8 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   if (questions.length === 0) {
     const text = await pageText(page);
     const blocked = BLOCKED_PAGE_RE.test(text);
-    const closed = /couldn'?t find anything here|no longer (available|accepting|open)|(posting|job|position) (has been |was )?(closed|filled|removed)|page not found|\b404\b/i.test(text);
+    const closed = closedPage(text);
+    if (closed) return { status: "failed", missing: [], proofNote: null, screenshotPath: null, error: "This job posting is closed or was removed by the employer." };
     if (blocked) return blockedResult(null, "The career site blocked the application form (CloudFront or WAF). Status: blocked. Open the original job link to apply.");
     return { status: "failed", missing: [], proofNote: null, screenshotPath: null, error: closed ? "This job posting is closed or was removed by the employer." : "No application form was found." };
   }
@@ -495,11 +575,29 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     if ((await file.count()) > 0 && resumePath.endsWith(".txt")) await file.setInputFiles(resumePath);
   }
   mark("resume");
+  // Never report ready while a required control (text, select, combobox, radio group, checkbox) is still empty.
+  const emptyRequired = await emptyRequiredFields(page).catch(() => [] as string[]);
+  const already = new Set(plan.missing.map((m) => m.toLowerCase().replace(/[\s*:]+$/g, "").trim()));
+  for (const label of emptyRequired) {
+    const key = label.toLowerCase().replace(/[\s*:]+$/g, "").trim();
+    if (already.has(key) || [...already].some((m) => m && (m.includes(key) || key.includes(m)))) continue;
+    already.add(key);
+    plan.missing.push(label);
+  }
+  if (emptyRequired.length && plan.ready) plan.ready = false;
+  // Taleo v2 shows one step of several; Applykar fills the step it sees and does not walk the rest, so never call it ready.
+  if (request.source === "taleo") {
+    const step = /page (\d+) of (\d+)/i.exec(await pageText(page).catch(() => ""));
+    if (step && Number(step[1]) < Number(step[2])) {
+      plan.missing.push(`Taleo steps ${Number(step[1]) + 1}-${step[2]} (Needs you: Applykar fills step ${step[1]} only)`);
+      plan.ready = false;
+    }
+  }
   if (!plan.ready || !request.submit) {
     await shoot();
     const note = !plan.ready
       ? `Filled known answers. Did not submit. Unanswered: ${plan.missing.join("; ")}${plan.needsYou?.length ? `. Needs you: ${plan.needsYou.map((n) => `${n.question.slice(0, 80)} (${n.reason})`).join("; ")}` : ""}`
-      : "Form filled from saved answers. Submit is off.";
+      : `Form filled from saved answers. Submit is off.${plan.needsYou?.length ? ` Left for you: ${plan.needsYou.map((n) => `${n.question.slice(0, 80)} (${n.reason})`).join("; ")}` : ""}`;
     return { status: plan.ready ? "ready" : "skipped", missing: plan.missing, proofNote: note, screenshotPath, answers: filled };
   }
   if (await hasVerificationChallenge(page)) {

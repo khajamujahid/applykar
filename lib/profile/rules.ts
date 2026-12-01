@@ -32,6 +32,23 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
 
   // B6/B7: signatures and the date that goes with them are his to sign.
   if (/signature|\be-?sign\b|sign (here|below)|sign your name|electronically sign|today'?s date/i.test(q)) return { leave: true, reason: "signature" };
+  if (/background (check|screen|investigation)/i.test(q) && /authori[sz]|agree|consent|acknowledg|permission/i.test(q)) return { leave: true, reason: "background check consent" };
+  // #32: HCP / prescriber transfer-of-value tracking (Abbott etc.): he is a software engineer, not a clinician.
+  if (/health ?care professionals?|\bHCPs?\b|licensed prescriber|transfers? of value/i.test(q) && /physician|prescriber|none of the above/i.test(`${q} ${opts.join(" ")}`)) {
+    return { value: opts.find((o) => /none of the above/i.test(o)) ?? "None of the above" };
+  }
+  // #38: "the school in which you received your highest level of education" names a school, not the degree line.
+  if (/\b(school|university|college|institution)\b/i.test(q) && /(name|indicate|which|what|list|attended|received|graduated from)\b/i.test(q) && !/high school|diploma|ged\b|did you|have you|are you|do you|years?\b|gpa/i.test(q) && !opts.length) {
+    const v = saved("school");
+    if (v) return { value: v };
+  }
+  // #37: disability / accommodation questions come only from his saved answer, never a default.
+  if (/essential functions|reasonable accommodation/i.test(q)) {
+    const v = saved("essential_functions");
+    return v ? { value: v } : { leave: true, reason: "disability / accommodation question (no saved answer)" };
+  }
+  // #42: employer conduct policies (smoke-free, drug-free, dress / appearance) are his to accept.
+  if (/smoke.?free|tobacco.?free|drug.?free|appearance|dress code|piercing|tattoo/i.test(q) && /polic|abide|agree|comply|acknowledg|able to/i.test(q)) return { leave: true, reason: "employer policy acknowledgment" };
   // B5: consent to texts, data processing, background checks, call recording.
   if (/\bconsent\b|text messag|\bsms\b|receive texts|opt.?in to (text|messages)|record(ing|ed)? (of )?(the |this |your )?(interview|call|conversation)|(interview|call)s? (may|will) be recorded/i.test(q)) return { leave: true, reason: "consent (texts / recording)" };
   if (/privacy (notice|policy|statement)/i.test(q) && /read|agree|acknowledg|accept|understand/i.test(q)) return { leave: true, reason: "privacy consent" };

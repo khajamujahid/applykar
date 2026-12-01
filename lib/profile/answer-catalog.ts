@@ -40,6 +40,7 @@ export const ANSWER_CATALOG: CatalogEntry[] = [
   { key: "portfolio", group: "Contact", label: "Portfolio / website", question: "Portfolio or personal website", answer: "https://portfolio-one-theta-71.vercel.app", match: /portfolio|personal (web)?site|^website|website url|\bblog\b|other (website|link|url)/i },
 
   // Work eligibility
+  { key: "essential_functions", group: "Work eligibility", label: "Essential functions (with or without accommodation)", question: "Can you perform the essential functions of the job with or without reasonable accommodation?", answer: "", match: /essential functions|reasonable accommodation/i },
   { key: "age_18", group: "Work eligibility", label: "18 or older", question: "Are you at least 18 years old?", answer: "Yes", match: /\b18\b.*(years|older|age)|over 18|at least 18|age of 18|\b18\+|legal (working )?age|age of majority/i },
   { key: "sponsorship", group: "Work eligibility", label: "Needs sponsorship", question: "Will you now or in the future require visa sponsorship?", answer: "No. I do not need sponsorship now or in the future.", match: /sponsor|h-?1b/i },
   { key: "green_card_or_citizen", group: "Work eligibility", label: "Green Card holder or U.S. citizen", question: "Are you a Green Card holder or a U.S. citizen?", answer: "Yes", match: /green card holder or|(green card|permanent resident) or (a )?(u\.?s\.? )?citizen|citizen or (a )?(green card|permanent resident|lawful permanent)|are you (a |an )?(u\.?s\.? )?(green card holder|permanent resident|lawful permanent resident)\b/i },

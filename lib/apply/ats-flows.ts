@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { planForm, savedValue, type FormQuestion } from "@/lib/apply/plan";
+import { ruleAnswer } from "@/lib/profile/rules";
 import { matchOption } from "@/lib/profile/answer-catalog";
 import { hasVerificationChallenge, type ApplyRequest, type ApplyResult } from "@/lib/apply/browser";
 import { challengeResult } from "@/lib/apply/challenge";
@@ -168,7 +169,7 @@ function workdayValue(field: WorkdayField, request: ApplyRequest): string | null
       if (/\bgender\b|\bsex\b/i.test(field.label)) return savedValue(answers, "eeo_gender") ?? "Prefer not to say";
       if (/\brace\b|ethnic/i.test(field.label)) return savedValue(answers, "eeo_race") ?? "Prefer not to say";
       if (/veteran/i.test(field.label) || (/military/i.test(field.label) && !/government|civil service|employ/i.test(field.label))) return savedValue(answers, "eeo_veteran") ?? "Prefer not to say";
-      if (/disabilit/i.test(field.label)) return savedValue(answers, "eeo_disability") ?? "Prefer not to say";
+      if (/disabilit/i.test(field.label)) return savedValue(answers, "eeo_disability"); // never defaulted (#43)
       // Signature / self-ID "Date" boxes take today's date, never a drafted answer.
       if (/^(date|today'?s date|signature date|date signed)\*?$/i.test(field.label.trim())) {
         const now = new Date();
@@ -196,7 +197,7 @@ function workdayValue(field: WorkdayField, request: ApplyRequest): string | null
         return value;
       }
       if (/hear about|referral|^source$/i.test(field.label)) return savedValue(answers, "referral_source");
-      if (/please check one of the boxes|self-identif/i.test(field.label)) return savedValue(answers, "eeo_disability") ?? "Prefer not to say";
+      if (/please check one of the boxes|self-identif/i.test(field.label)) return savedValue(answers, "eeo_disability");
       if (!/birth|dob|of birth/i.test(field.label) && (/^(date|today'?s date|signature date|date signed)$/i.test(field.label) || /earliest date you can start|date you can start|available (start )?date|start date/i.test(field.label))) {
         const now = new Date();
         const mm = String(now.getMonth() + 1).padStart(2, "0");
@@ -258,16 +259,25 @@ async function fillWorkdayField(page: Page, field: WorkdayField, value: string):
     // Lists load lazily on some tenants (only "Select One" at first).
     for (let i = 0; i < 16 && (await options.count().catch(() => 0)) <= 1; i++) await page.waitForTimeout(250);
     const texts = (await options.allInnerTexts().catch(() => [] as string[])).map((t) => t.trim()).filter((t) => t && !/^select/i.test(t));
+    if (process.env.APPLY_DEBUG) console.log("wd dropdown", JSON.stringify(value).slice(0, 60), JSON.stringify(texts.slice(0, 8)), JSON.stringify(field.label.slice(-60)));
     const synonyms = /company website|corporate website|job board|jobboard|internet|career site/i.test(value)
       ? ["Corporate Website", "Company Website", "Job Board", "Indeed", "Other Website", "Internet", "Career Site"]
       : [];
-    const pick = matchOption(value, texts) ?? synonyms.find((s) => texts.some((t) => t.toLowerCase() === s.toLowerCase())) ?? value;
-    const option = options.filter({ hasText: pick }).first();
+    // #32: letter-only lists ("A","B","C") whose meaning is in the question text, e.g. "(C) None of the above".
+    const letter = texts.length && texts.every((t) => /^[A-Z]$/i.test(t)) ? new RegExp(`\\(([A-Z])\\)\\s*${value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i").exec(field.label)?.[1] : undefined;
+    const pick = (letter && texts.find((t) => t.toUpperCase() === letter.toUpperCase())) ?? matchOption(value, texts) ?? synonyms.find((s) => texts.some((t) => t.toLowerCase() === s.toLowerCase())) ?? value;
+    const option = (letter ? options.filter({ hasText: new RegExp(`^\\s*${pick}\\s*$`) }) : options.filter({ hasText: pick })).first();
+    if (process.env.APPLY_DEBUG) console.log("wd pick", JSON.stringify(pick), await option.isVisible().catch(() => "err"));
     if (!(await option.isVisible({ timeout: 3000 }).catch(() => false))) {
       await page.keyboard.press("Escape");
       return false;
     }
-    await option.click();
+    const clicked = await option.click({ timeout: 5_000 }).then(() => true).catch(() => option.click({ force: true, timeout: 3_000 }).then(() => true).catch(() => false));
+    if (!clicked) {
+      // Never leave a list open: the next field's click would time out behind it.
+      await page.keyboard.press("Escape").catch(() => undefined);
+      return false;
+    }
     await page.waitForTimeout(300);
     const shown = ((await button.innerText().catch(() => "")) || "").trim();
     return shown.length > 0 && !/select one|^select$/i.test(shown) && (shown.toLowerCase().includes(String(pick).toLowerCase()) || Boolean(matchOption(String(pick), [shown])));
@@ -585,22 +595,35 @@ async function fillWorkdayHistory(page: Page, request: ApplyRequest) {
   }
 }
 
-/** Voluntary Self-Identification of Disability (form CC-305): name, today's date, and the saved disability answer
- * (default "I do not want to answer"). */
+/** Voluntary Self-Identification of Disability (form CC-305): name, today's date, and the saved disability answer.
+ * Never defaulted: with no saved answer the box is left for him (#43). */
 async function fillWorkdaySelfId(page: Page, request: ApplyRequest) {
   const body = (await page.locator("body").innerText().catch(() => "")) || "";
   if (!/self-identification of disability|please check one of the boxes below/i.test(body)) return;
-  const saved = (savedValue(request.answers, "eeo_disability") ?? "").toLowerCase();
-  const want = /^yes/.test(saved) ? /^yes/i : /^no\b/.test(saved) ? /^no\b/i : /not want to answer|wish to answer|prefer not|decline/i;
-  const boxes = page.locator("input[type='checkbox']");
-  const count = await boxes.count().catch(() => 0);
-  for (let i = 0; i < count; i++) {
-    const box = boxes.nth(i);
-    const id = (await box.getAttribute("id").catch(() => "")) || "";
-    const label = ((id ? await page.locator(`label[for="${id}"]`).first().innerText().catch(() => "") : "") || (await box.evaluate((el) => el.closest("div")?.parentElement?.textContent ?? "").catch(() => ""))).trim();
-    if (want.test(label)) {
-      if (!(await box.isChecked().catch(() => false))) await box.check({ force: true }).catch(() => box.click({ force: true }).catch(() => undefined));
-      break;
+  const saved = (savedValue(request.answers, "eeo_disability") ?? "").trim().toLowerCase();
+  const want = !saved ? null : /^yes/.test(saved) ? /^\s*yes/i : /^no\b/.test(saved) ? /^\s*no\b/i : /not want to answer|wish to answer|prefer not|decline/i.test(saved) ? /not want to answer|wish to answer|prefer not|decline/i : null;
+  if (want) {
+    const boxes = page.locator("input[type='checkbox']");
+    const count = await boxes.count().catch(() => 0);
+    for (let i = 0; i < count; i++) {
+      const box = boxes.nth(i);
+      // The box's own label: label[for], else the nearest wrapper that holds only this checkbox.
+      const label = (await box.evaluate((el) => {
+        const id = el.getAttribute("id");
+        const lab = id ? document.querySelector(`label[for="${CSS.escape(id)}"]`) : null;
+        if (lab?.textContent?.trim()) return lab.textContent.trim();
+        let node: Element | null = el.parentElement;
+        let best = "";
+        for (let k = 0; node && k < 6; k++, node = node.parentElement) {
+          if (node.querySelectorAll("input[type='checkbox']").length > 1) break;
+          best = node.textContent?.trim() ?? best;
+        }
+        return best;
+      }).catch(() => "")).trim();
+      if (want.test(label)) {
+        if (!(await box.isChecked().catch(() => false))) await box.check({ force: true }).catch(() => box.click({ force: true }).catch(() => undefined));
+        break;
+      }
     }
   }
   const legal = (savedValue(request.answers, "legal_name") || request.applicant?.name || "").trim();
@@ -635,6 +658,12 @@ async function uploadWorkdayResume(page: Page, request: ApplyRequest) {
   (request as { uploadedResume?: string }).uploadedResume = path.basename(request.resumeFilePath);
 }
 
+/** Add the "Needs you" reason for items Applykar leaves for him on purpose (policies, consent, legal). */
+function withReason(label: string, request: ApplyRequest): string {
+  const rule = ruleAnswer(label, [], (key) => savedValue(request.answers, key));
+  return rule && "leave" in rule ? `${label} (Needs you: ${rule.reason ?? "for you to answer"})` : label;
+}
+
 async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<string[]> {
   await dismissWorkdayNotices(page).catch(() => undefined);
   await uploadWorkdayResume(page, request).catch(() => undefined);
@@ -645,7 +674,8 @@ async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<strin
   fields.sort((a, b) => Number(isSelect(b)) - Number(isSelect(a)));
   const apply = async (field: WorkdayField): Promise<boolean> => {
     const value = workdayValue(field, request);
-    if (value) return fillWorkdayField(page, field, value).catch(() => false);
+    if (process.env.APPLY_DEBUG) console.log("wd field", JSON.stringify(field.label.slice(0, 50)), JSON.stringify(value));
+    if (value) return fillWorkdayField(page, field, value).catch((e) => { if (process.env.APPLY_DEBUG) console.log("wd fill err", String(e).slice(0, 200)); return false; });
     return fieldHasValue(field);
   };
   for (const field of fields) await apply(field);
@@ -658,11 +688,22 @@ async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<strin
       if (await fillWorkdayField(page, field, value).catch(() => false)) continue;
       const shown = ((await field.container.locator("button[aria-haspopup='listbox']").first().innerText().catch(() => "")) || (await field.container.locator("input:not([type='hidden']):not([type='checkbox']), textarea").first().inputValue().catch(() => "")) || "").trim();
       if (shown && (shown.toLowerCase() === value.toLowerCase() || shown.replace(/\D/g, "") === value.replace(/\D/g, "") || Boolean(matchOption(value, [shown])))) continue;
-      if (field.required) missing.push(field.label || field.automationId);
+      if (field.required) missing.push(withReason(field.label || field.automationId, request));
       continue;
     }
     if (await fieldHasValue(field)) continue;
-    if (field.required) missing.push(field.label || field.automationId);
+    if (field.required) missing.push(withReason(field.label || field.automationId, request));
+  }
+  // One entry per question (Workday can expose a checkbox and its wrapper as two fields); keep the one with a reason.
+  const base = (m: string) => m.replace(/\s*\(Needs you:.*\)$/, "").trim().toLowerCase();
+  for (let i = missing.length - 1; i >= 0; i--) {
+    const j = missing.findIndex((m, k) => k !== i && base(m) === base(missing[i]));
+    const mine = /\(Needs you:/.test(missing[i]), theirs = j >= 0 && /\(Needs you:/.test(missing[j]);
+    if (j >= 0 && (!mine || (theirs && j < i))) missing.splice(i, 1);
+  }
+  const noDisability = !savedValue(request.answers, "eeo_disability");
+  for (let i = 0; i < missing.length; i++) {
+    if (noDisability && /please check one of the boxes|self-identif|disabilit/i.test(missing[i])) missing[i] = "Disability self-identification (Needs you: no saved disability answer; Applykar will not pick one for you)";
   }
   return request.uploadedResume ? missing.filter((label) => !/upload a file|resume|curriculum|\bcv\b/i.test(label)) : missing;
 }

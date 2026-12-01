@@ -133,8 +133,9 @@ export function planForm(questions: FormQuestion[], answers: AnswerRecord[], app
       if ("skip" in rule) continue;
       const value = "value" in rule ? matchOption(rule.value, question.options) : null;
       if (value) planned.push({ id: question.id, label, value, kind: question.kind === "choice" ? "choice" : "text" });
-      else if (question.required) {
-        missing.push(label);
+      else {
+        if (question.required) missing.push(label || "Unlabeled required question");
+        // Consent / legal items are always reported, even when the site does not mark them required (#17, #40).
         if ("leave" in rule) needsYou.push({ question: label, reason: rule.reason ?? "personal or legal item for you to answer" });
       }
       continue;
@@ -151,7 +152,7 @@ export function planForm(questions: FormQuestion[], answers: AnswerRecord[], app
       if (matched) drafted.push({ key: found.key, question: label, answer: matched });
     }
     if (!matched) {
-      if (question.required) missing.push(label);
+      if (question.required) missing.push(label || "Unlabeled required question");
       continue;
     }
     planned.push({
