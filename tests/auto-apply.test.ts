@@ -92,7 +92,7 @@ describe("resume-based auto answers", () => {
     expect(autoAnswer("Do you have experience with Rust?", ["Yes", "No"], ctx)).toBe("No");
     expect(autoAnswer("How many years of experience do you have with Kafka?", ["0-2 years", "3-5 years", "6+ years"], ctx)).toBe("6+ years");
     expect(autoAnswer("Do you currently use AI tools in your workflows? If so which ones?", [], ctx)).toMatch(/^Yes - .*GPT-4.*Claude/);
-    expect(autoAnswer("Date Available", [], ctx)).toMatch(/^\d{2}\/\d{2}\/\d{4}$/);
+    expect(autoAnswer("Date Available", [], ctx)).toBe("Immediately");
   });
   it("drafts free text only from real bullets", () => {
     const a = autoAnswer("Tell me about a time you led a team and handled code reviews. What was the outcome?", [], ctx)!;

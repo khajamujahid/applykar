@@ -1,5 +1,6 @@
 import type { AnswerRecord } from "@/lib/domain";
 import { cleanQuestion, matchAnswerKey, matchOption } from "@/lib/profile/answer-catalog";
+import { ruleAnswer } from "@/lib/profile/rules";
 
 export type FormQuestion = {
   id: string;
@@ -75,10 +76,15 @@ function parseDateish(value: string | null | undefined): Date | null {
   m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v);
   if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
   const weeks = /(\d+)\s*weeks?/i.exec(v);
-  if (weeks || /immediate|asap|now/i.test(v)) return new Date(Date.now() + (weeks ? Number(weeks[1]) * 7 : 14) * 86_400_000);
+  // "Immediately" means today (B16), not two weeks out.
+  if (weeks || /immediate|asap|now/i.test(v)) return new Date(Date.now() + (weeks ? Number(weeks[1]) * 7 : 0) * 86_400_000);
   const parsed = Date.parse(v);
   return Number.isNaN(parsed) ? null : new Date(parsed);
 }
+
+/** "years … with/using/in X" or "years … as a <role>": a specific skill or role, not total experience. */
+const SKILL_YEARS_RE = /years?\b.{0,60}\b(with|using|in|of|as an?|writing|developing|building)\s+(?!(total|overall|professional|relevant|related|work|industry|full[- ]time)\b(\s+experience)?\s*\??$)[a-z0-9+#./ ]{2,}/i;
+const PREV_EMPLOYER_RE = /(currently|previously|ever|before)[^?]{0,25}\b(worked|employed|been employed)\s+(at|for|by|with)\b|previously (been )?(employed|worked)/i;
 
 /** Maps form labels to saved answers. Required unknowns are flagged and block submit. */
 export function planForm(questions: FormQuestion[], answers: AnswerRecord[], applicant?: Applicant, auto?: AutoAnswerer): ApplyPlan {
@@ -105,8 +111,20 @@ export function planForm(questions: FormQuestion[], answers: AnswerRecord[], app
         continue;
       }
     }
+    // Fixed rules first (consent/signature left for him, other countries, government, export control, …).
+    const rule = ruleAnswer(label, question.options, (key) => savedValue(answers, key));
+    if (rule) {
+      if ("skip" in rule) continue;
+      const value = "value" in rule ? matchOption(rule.value, question.options) : null;
+      if (value) planned.push({ id: question.id, label, value, kind: question.kind === "choice" ? "choice" : "text" });
+      else if (question.required) missing.push(label);
+      continue;
+    }
     const found = answerFor(label, answers, applicant);
-    const raw = found.value;
+    // Skill/role-specific years and previous-employer questions are answered from the resume, not the generic saved value.
+    const resumeFirst = auto && (found.key === "years_experience" ? SKILL_YEARS_RE.test(label) : PREV_EMPLOYER_RE.test(label) || (found.key?.startsWith("q_") === true && /which (one|ones)|if so,? which/i.test(label)));
+    const fromResume = resumeFirst ? auto!(label, question.options, question.kind === "choice" ? "choice" : "text") : null;
+    const raw = fromResume ?? found.value;
     let matched = raw ? matchOption(raw, question.options) : null;
     if (!matched && question.required && auto) {
       const draft = auto(label, question.options, question.kind === "choice" ? "choice" : "text");

@@ -203,6 +203,7 @@ async function fillControl(page: Page, id: string, value: string, label?: string
     return;
   }
   const dbg = (m: string) => process.env.APPLY_DEBUG && console.log(`  ${id} ${m}`);
+  value = await fieldValue(control, value);
   const t1 = Date.now();
   await control.fill(value).catch((e) => dbg(`fill err ${String(e).slice(0, 200)}`));
   dbg(`fill ${Date.now() - t1}ms`);
@@ -220,6 +221,31 @@ async function fillControl(page: Page, id: string, value: string, label?: string
     await control.click({ timeout: 2_000 }).catch(() => undefined);
     await control.pressSequentially(value, { delay: 0, timeout: 4_000 }).catch(() => undefined);
   }
+}
+
+/** "$95,000–$120,000 per year (or $65/hr)" -> "95000": the first figure, for fields that only take one number. */
+export function singleFigure(value: string): string | null {
+  const m = value.replace(/,/g, "").match(/(\d+(?:\.\d+)?)\s*(k)?\b/i);
+  if (!m) return null;
+  return String(Math.round(Number(m[1]) * (m[2] ? 1000 : 1)));
+}
+
+/** Reshape a saved answer for the input it goes into: one figure for numeric fields, ISO dates for date inputs. */
+async function fieldValue(control: import("playwright-core").Locator, value: string): Promise<string> {
+  const info = await control
+    .evaluate((node: Element) => {
+      const el = node as HTMLInputElement;
+      return { type: (el.getAttribute("type") || "").toLowerCase(), mode: (el.getAttribute("inputmode") || "").toLowerCase(), pattern: el.getAttribute("pattern") || "", name: `${el.name || ""} ${el.id || ""}` };
+    })
+    .catch(() => null);
+  if (!info) return value;
+  if (info.type === "date") {
+    const d = /immediate|asap|now/i.test(value) ? new Date() : /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.test(value) ? new Date(value) : null;
+    if (d && !Number.isNaN(d.getTime())) return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+  const numeric = info.type === "number" || /numeric|decimal/.test(info.mode) || /^\[?\\?d|^\[0-9/.test(info.pattern) || /salary|compensation|cSalary/i.test(info.name);
+  if (numeric && (value.match(/\d[\d,.]*/g) ?? []).length > 1) return singleFigure(value) ?? value;
+  return value;
 }
 
 /** Field shows our value, allowing site formatting (phone "347-736-5812" for "3477365812", spacing, case). */
@@ -349,6 +375,7 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   }
   mark("second pass");
   // Second pass: anything a late re-render cleared gets typed again.
+  const mismatched: string[] = [];
   await page.waitForTimeout(400).catch(() => undefined);
   for (const answer of plan.answers) {
     if (answer.kind === "choice") continue;
@@ -358,6 +385,15 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     if (await control.evaluate((node: Element) => node.getAttribute("role") === "combobox").catch(() => false)) continue;
     const current = await control.inputValue().catch(() => answer.value);
     if (!current.trim()) await fillControl(page, answer.id, answer.value, answer.label);
+    // A value the site rewrote into something else (Breezy salary "95000120000265") is not "ready".
+    const shown = await control.inputValue().catch(() => answer.value);
+    const digits = (v: string) => v.replace(/\D/g, "");
+    const smashed = shown.trim() && !sameValue(shown, answer.value) && (answer.value.match(/\d[\d,.]*/g) ?? []).length > 1 && digits(shown) === digits(answer.value);
+    if (smashed) mismatched.push(`${answer.label} (site shows "${shown.slice(0, 30)}")`);
+  }
+  if (mismatched.length) {
+    plan.missing.push(...mismatched);
+    plan.ready = false;
   }
   await snap();
   mark("filled");

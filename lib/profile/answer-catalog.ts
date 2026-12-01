@@ -190,6 +190,11 @@ export function matchOption(value: string, options: string[]): string | null {
     const word = yesNo[1].toLowerCase();
     const choice = opts.find((o) => low(o) === word) ?? opts.find((o) => new RegExp(`^${word}\\b`, "i").test(o.trim()));
     if (choice) return choice;
+    // Sentence options ("I have not previously been employed at Affirm"): "No" is the one negative statement.
+    if (word === "no") {
+      const negatives = opts.filter((o) => /^i (have|am|do|did|was)( not|n'?t)\b|^i (have )?never\b|^not\b|^none\b/i.test(o.trim()));
+      if (negatives.length === 1) return negatives[0]!;
+    }
   }
   for (const alt of alts) {
     const a = low(alt);

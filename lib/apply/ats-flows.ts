@@ -545,12 +545,52 @@ async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<strin
   return request.uploadedResume ? missing.filter((label) => !/upload a file|resume|curriculum|\bcv\b/i.test(label)) : missing;
 }
 
+/**
+ * Workday job links without the location segment (`/job/{Title}_{Req}`) render the "page doesn't exist" shell even
+ * when the posting is live. Look the requisition up through the public CXS search and use its externalPath.
+ */
+export async function resolveWorkdayUrl(url: string, page?: Page): Promise<string> {
+  const m = /^https:\/\/([a-z0-9-]+\.wd\d{1,3}\.myworkdayjobs\.com)\/(?:([a-z]{2}-[A-Z]{2})\/)?([A-Za-z0-9_-]+)\/job\/([^/?#]+)\/?(?:[?#].*)?$/.exec(url);
+  if (!m) return url;
+  const [, host, locale, site, slug] = m;
+  const req = /_((?:JR|R|REQ)?[-\d]{4,}[A-Za-z0-9-]*)$/i.exec(slug!)?.[1] ?? slug!.split("_").pop()!;
+  const tenant = host!.split(".")[0]!;
+  const api = `https://${host}/wday/cxs/${tenant}/${site}/jobs`;
+  const body = JSON.stringify({ appliedFacets: {}, limit: 5, offset: 0, searchText: req });
+  try {
+    // Workday rate-limits non-browser clients (HTTP 429), so ask from inside the Workday page when we have one.
+    const data = (page
+      ? await page.evaluate(
+          async ([u, b]) => {
+            const r = await fetch(u, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: b });
+            return r.ok ? r.json() : null;
+          },
+          [api, body] as const,
+        )
+      : await fetch(api, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body, signal: AbortSignal.timeout(10_000) }).then((r) => (r.ok ? r.json() : null))) as { jobPostings?: { externalPath?: string }[] } | null;
+    const hit = (data?.jobPostings ?? []).find((j) => j.externalPath && j.externalPath.toLowerCase().includes(req.toLowerCase()));
+    if (!hit?.externalPath) return url;
+    return `https://${host}/${locale ? `${locale}/` : ""}${site}${hit.externalPath}`;
+  } catch {
+    return url;
+  }
+}
+
 export async function applyWorkday(page: Page, request: ApplyRequest): Promise<ApplyResult> {
   // Multi-step account flows render slowly; the 6s fast-fill default is too short here.
   page.setDefaultTimeout(20_000);
   await page.goto(request.url, { waitUntil: "domcontentloaded", timeout: 60_000 });
   const apply = page.locator("[data-automation-id='adventureButton']").first();
-  const found = await apply.waitFor({ timeout: 20_000 }).then(() => true).catch(() => false);
+  let found = await apply.waitFor({ timeout: 20_000 }).then(() => true).catch(() => false);
+  if (!found) {
+    // Link without the location segment: look up the real path (CXS externalPath) before calling it closed.
+    const resolved = await resolveWorkdayUrl(request.url, page);
+    if (resolved !== request.url) {
+      request = { ...request, url: resolved };
+      await page.goto(resolved, { waitUntil: "domcontentloaded", timeout: 60_000 });
+      found = await apply.waitFor({ timeout: 20_000 }).then(() => true).catch(() => false);
+    }
+  }
   if (!found) {
     const text = (await page.locator("body").innerText().catch(() => "")).slice(0, 3000);
     const closed = /doesn'?t exist|no longer (available|accepting|open)|job (posting )?(is )?(closed|filled|removed)|page not found/i.test(text);

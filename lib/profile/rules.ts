@@ -1,0 +1,150 @@
+/**
+ * Fixed answers for question shapes where the generic catalog match gives the wrong answer. Uses only facts that hold
+ * for the owner (U.S. lawful permanent resident, USA-only, adult, never worked for government, no defense-competitor
+ * bid work) and his saved answers. Runs before the catalog in planForm.
+ *
+ *  - { leave: true }: a legal/personal item he must answer himself (signature, consent, attestation). Required ones
+ *    become "Needs you".
+ *  - { skip: true }: a conditional follow-up that does not apply to him; leave it blank and do not block.
+ *  - { value }: the answer, mapped to the form's options by the caller.
+ */
+export type RuleResult = { leave: true } | { skip: true } | { value: string } | null;
+
+const NON_US =
+  /\b(canada|canadian|united kingdom|u\.k\.|\buk\b|britain|british|england|scotland|wales|ireland|europe|european|\beu\b|eea|india|mexico|australia|new zealand|germany|france|netherlands|spain|brazil|singapore|japan|latam|latin america|philippines|poland|portugal|israel|argentina|colombia|costa rica|uruguay|chile|toronto|vancouver|montreal|ottawa|calgary|london|dublin|berlin, germany|amsterdam|paris|madrid|bangalore|bengaluru|hyderabad|mumbai|delhi|gurgaon|pune|sydney|melbourne|tel aviv|warsaw|krakow|lisbon|sao paulo)\b/i;
+const US_MARK = /united states|\bu\.?s\.?a?\b|\bamerica\b/i;
+const HOME_AREA = /connecticut|\bct\b|new haven|hartford|meriden|berlin|wallingford|waterbury|bridgeport|stamford|norwalk|new britain|middletown|remote/i;
+
+const yesNo = (options: string[]) => options.length > 0 && options.every((o) => /^(yes|no)\b/i.test(o.trim()) || !o.trim());
+const firstNo = (options: string[]) => options.find((o) => /^no\b/i.test(o.trim())) ?? options.find((o) => /\b(not|never|have not|haven'?t|do not|don'?t)\b/i.test(o) && !/prefer not/i.test(o));
+
+export function ruleAnswer(label: string, options: string[], saved: (key: string) => string | null): RuleResult {
+  const q = label.replace(/\s+/g, " ").trim();
+  if (!q) return null;
+  const opts = options.map((o) => o.trim()).filter(Boolean);
+
+  // B6/B7: signatures and the date that goes with them are his to sign.
+  if (/signature|e-?sign|sign (here|below)|sign your name|electronically sign|today'?s date/i.test(q)) return { leave: true };
+  // B5: consent to texts, data processing, background checks, call recording.
+  if (/\bconsent\b|text messag|\bsms\b|receive texts|opt.?in to (text|messages)|record(ing|ed)? (of )?(the |this |your )?(interview|call|conversation)|(interview|call)s? (may|will) be recorded/i.test(q)) return { leave: true };
+  if (/privacy (notice|policy|statement)/i.test(q) && /read|agree|acknowledg|accept|understand/i.test(q)) return { leave: true };
+  if (/background (check|screen|investigation)/i.test(q) && /authori[sz]|agree|consent|acknowledg|permission/i.test(q)) return { leave: true };
+  // ATS #5: confidentiality / non-disclosure attestation ("I agree that I will not disclose…").
+  if (/i agree that i will not disclose|will not (disclose|use).{0,80}confidential|confidential (or|and) proprietary information/i.test(q)) return { leave: true };
+  if (/\battest|under penalty|i certify|certify that|hereby (certify|affirm)/i.test(q)) return { leave: true };
+
+  // B8: inverted age question ("If you are under 18 …"). He is an adult.
+  if (/\b(under|younger than|less than) (the age of )?18\b|\bif you are a minor\b/i.test(q)) {
+    if (!opts.length) return { value: "Not applicable - I am over 18" };
+    return { value: opts.find((o) => /18 or older|over 18|not under|i am 18|n\/?a\b|not applicable/i.test(o)) ?? firstNo(opts) ?? "No" };
+  }
+
+  // B20: GPA is not on his resume; never put a degree name in a GPA box.
+  if (/\bgpa\b|grade point/i.test(q)) return opts.length ? null : { leave: true };
+
+  // B2-B4: other countries. He is authorized in the U.S. only and is not relocating abroad.
+  if (NON_US.test(q) && !US_MARK.test(q)) {
+    if (/^if (you('| a)re|you are) (currently )?(based|located|living|residing)/i.test(q)) return { skip: true };
+    if (/authori[sz]|eligible|right to work|legally (able|permitted)|permit/i.test(q) && !/sponsor/i.test(q)) {
+      return opts.length ? { value: firstNo(opts) ?? "No" } : { value: "No - I am not authorized to work there. I am a U.S. lawful permanent resident looking for U.S. roles only." };
+    }
+    if (/sponsor|visa/i.test(q)) return opts.length ? { leave: true } : { value: "I am not authorized to work there. I am a U.S. lawful permanent resident looking for U.S. roles only." };
+    if (/relocat|move to|willing to (work|be based)/i.test(q)) return opts.length ? { value: firstNo(opts) ?? "No" } : { value: "No - United States only" };
+  }
+
+  // Conditional sponsorship follow-ups and student-visa (OPT/CPT) questions: not applicable to a permanent resident.
+  if (/^if (you )?(do )?(require|need)|^if you('re| are) not (authori[sz]ed|eligible)/i.test(q) && /sponsor|authori[sz]ation|visa/i.test(q) && !opts.length) {
+    return { value: "Not applicable - I am a U.S. lawful permanent resident (Green Card holder) and do not need sponsorship." };
+  }
+  if (/\b(OPT|CPT)\b/.test(q) || /stem (opt )?extension|\bf-?1 (visa|status|student)/i.test(q)) {
+    if (!opts.length) return { value: "Not applicable - I am a U.S. lawful permanent resident (Green Card holder)." };
+    return { value: opts.find((o) => /^(n\/?a|not applicable)\b/i.test(o.trim())) ?? firstNo(opts) ?? "No" };
+  }
+
+  // ATS #9-#10: never worked for any government (state/local/federal, SETA, A&AS, SGE, IT exchange).
+  if (/government (civilian )?start date|start date.{0,40}government|government.{0,40}(end|separation) date/i.test(q)) return { skip: true };
+  if (/state or local government|government entity|\bseta\b|a&as|special government employee|information technology exchange|(employed|worked) (by|for) (the |a )?(u\.?s\.? |federal |state |local )?government|government (employee|official|contracting officer)|civilian or military capacity/i.test(q)) {
+    return opts.length ? { value: firstNo(opts) ?? "No" } : { value: "No" };
+  }
+  // ATS #7: has not bid on programs against this employer.
+  if (/(bid|proposal|capture|competition).{0,120}competitor|competitor.{0,120}(bid|proposal|capture)/i.test(q)) return { value: opts.length ? (firstNo(opts) ?? "No") : "No" };
+
+  // ATS #6/#8: export control / U.S. Person. As a U.S. lawful permanent resident he is a U.S. Person.
+  if (/export[- ]control|\bu\.?s\.? person\b|\bitar\b|deemed export/i.test(q)) {
+    if (!opts.length) return { value: "U.S. Lawful Permanent Resident (Green Card holder)" };
+    if (yesNo(opts)) return { value: /confirm|meet one of|are you (a )?u\.?s\.? person|do you (meet|qualify)/i.test(q) ? "Yes" : "Yes" };
+    const pr = opts.find((o) => /permanent resident|green card|\blpr\b/i.test(o) && !/not|non-/i.test(o));
+    const person = opts.find((o) => /u\.?s\.? person/i.test(o) && !/\bnot\b|non-/i.test(o));
+    return pr ? { value: pr } : person ? { value: person } : null;
+  }
+
+  // B13: citizenship-status dropdowns that offer a permanent-resident option.
+  if (opts.length && /citizen|permanent resident|citizenship|immigration status|right to work|source of your/i.test(q)) {
+    const pr = opts.find((o) => /permanent resident|green card|\blpr\b/i.test(o) && !/\bnot\b|non-/i.test(o));
+    if (pr) return { value: pr };
+  }
+  // B26: country-relative work-authorization dropdowns ("authorized to work … in the country where this role is based").
+  if (opts.length && /authori[sz]|work (status|eligibility)|right to work/i.test(q) && !yesNo(opts)) {
+    const ok = opts.find((o) => /(authori[sz]ed|eligible) to work/i.test(o) && !/\b(require|sponsor|renewal|not)\b/i.test(o));
+    if (ok) return { value: ok };
+  }
+
+  // B16: start date is "Immediately" (his saved availability), never a date two weeks out.
+  if (/date available|available start|start date|when can you (start|begin)|earliest (start|available)/i.test(q) && !/government|previous|employment (start|end)/i.test(q) && !opts.length) {
+    return { value: saved("availability") ?? "Immediately" };
+  }
+  // B15: a startup / small-team story would mislabel Optum/Staples/BMW (not startups); he writes this one.
+  if (/start-?up|small (engineering )?team|early[- ]stage company/i.test(q) && /tell|describe|time when|example|share/i.test(q)) return { leave: true };
+  // Lyft-style "reside in commutable proximity … or relocate" sentence options.
+  if (opts.length && /commut|proximity|reside (within|near)|relocat/i.test(q)) {
+    const willing = opts.find((o) => /willing to relocate|will relocate|i (currently )?(reside|live) (within|in|near)/i.test(o) && !/\bnot\b/i.test(o));
+    if (willing && !(NON_US.test(q) && !US_MARK.test(q))) return { value: willing };
+  }
+
+  // ATS #11: the relocation-locations text box wants places, not "Yes".
+  if (/relocat/i.test(q) && /which|what|where|list|type city/i.test(q) && /location|cit(y|ies)|state/i.test(q) && !opts.length) return { value: "Open to relocate anywhere in the US" };
+  // ATS #1 / B17: commute questions. "commute … or relocate" -> Yes (he will relocate within the U.S.).
+  if (/commut/i.test(q)) {
+    if (/relocat/i.test(q)) return { value: "Yes" };
+    if (HOME_AREA.test(q)) return { value: "Yes" };
+    // A named onsite site outside Connecticut: his call (distance, schedule).
+    if (/\b(to|of|in|near|from) (the )?[A-Z][a-zA-Z.]+/.test(q)) return { leave: true };
+  }
+
+  // B19: "If located in the US, in what city and state do you reside?" -> a place, not "Yes".
+  if (/city (and|&|,|\/) ?state|city, state/i.test(q) && !opts.length) {
+    const city = saved("city");
+    const state = saved("state_region");
+    if (city && state) return { value: `${city}, ${state}` };
+  }
+
+  // B22: comfortable with the posted range -> Yes (his range is flexible; the band match happens elsewhere).
+  if (/comfortable with the (posted |listed )?(salary|pay|compensation) range/i.test(q)) return { value: "Yes" };
+  // Salary asked together with an hourly rate: give both from saved answers.
+  if (/salary/i.test(q) && /hourly|rate/i.test(q) && !opts.length) {
+    const salary = saved("salary_expectation");
+    if (salary) return { value: salary };
+  }
+
+  // B9: how did you hear -> the company's careers site / job board option, else Other.
+  if (opts.length && /how did you (first )?(hear|find|learn)|hear about (us|this)|learn about .{0,40}(employer|role|job|position|us)|^source$|referral source/i.test(q)) {
+    const site = opts.find((o) => /career(s)? (site|page|website)|company (website|site|page)|job board|careers? website|corporate website|\bwebsite\b/i.test(o));
+    const board = opts.find((o) => /job (board|site|posting)|online (job|posting)/i.test(o));
+    const other = opts.find((o) => /^other\b/i.test(o));
+    return site ? { value: site } : board ? { value: board } : other ? { value: other } : null;
+  }
+
+  // B11/B12/B27: location / country dropdowns -> US / Connecticut option, else Other when every option is abroad.
+  if (opts.length && /location|country|where (do|are) you (live|reside|based|located)|reside/i.test(q) && !/relocat|work location|preferred location/i.test(q)) {
+    const state = saved("state_region") ?? "Connecticut";
+    const stateRe = new RegExp(`\\b(${state}|${state === "Connecticut" ? "CT" : state})\\b`, "i");
+    const usState = opts.find((o) => stateRe.test(o) && !/canada|india|australia/i.test(o));
+    if (usState) return { value: usState };
+    const us = opts.find((o) => /^(united states( of america)?|usa|u\.s\.a?\.?|us|america)$/i.test(o.trim())) ?? opts.find((o) => /^(united states|usa|u\.s\.)\b/i.test(o.trim()) && !/-|–/.test(o));
+    if (us) return { value: us };
+    const other = opts.find((o) => /^other\b/i.test(o.trim()));
+    if (other && opts.filter((o) => o !== other).every((o) => !US_MARK.test(o) && !stateRe.test(o))) return { value: other };
+  }
+
+  return null;
+}
