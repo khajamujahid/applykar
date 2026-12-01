@@ -132,7 +132,7 @@ export function JobsView({
   return (
     <div className="flex h-full">
       <AiPanel firstName={firstName} newCount={newSinceVisit} initialMessages={initialMessages} onOpenJob={setSelected} onNavigate={(href) => startTransition(() => router.push(href))} onQueued={() => router.refresh()} />
-      <section className="flex min-w-0 flex-1 flex-col bg-[#fbfbfd]">
+      <section className="flex min-w-0 flex-1 flex-col bg-[#fbfbfd] max-lg:pb-20">
         <div className="space-y-3 border-b border-border bg-white px-5 pb-3 pt-4">
           <form
             onSubmit={(e) => {
