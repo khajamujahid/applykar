@@ -345,7 +345,9 @@ function hasCanadianProvinceAndCountry(text: string): boolean {
   if (new RegExp(`(?:^|,\\s*|\\s|\\/|\\|)\\s*(${CANADIAN_PROVINCE_ABBREV})\\b(?:\\s*,\\s*|\\s+)(CAN|Canada)\\b`, "i").test(value)) {
     return true;
   }
-  return new RegExp(`(?:^|,\\s*|\\s|\\/|\\|)\\s*(${CANADIAN_PROVINCE_ABBREV})\\s*,\\s*CA\\b`, "i").test(value);
+  if (new RegExp(`(?:^|,\\s*|\\s|\\/|\\|)\\s*(${CANADIAN_PROVINCE_ABBREV})\\s*,\\s*CA\\b`, "i").test(value)) return true;
+  // "Quebec City, CA" — province *name* + CA/CAN, but never "Ontario, CA" (California city).
+  return /\b((?:ville de )?quebec(?: city)?|alberta|manitoba|saskatchewan|nova scotia|new brunswick|newfoundland|british columbia)\b(?:\s*,\s*|\s+)(CA|CAN|Canada)\b/i.test(value);
 }
 
 const COLOMBIA_CITIES = "bogota|medellin|cali|cartagena|barranquilla|bucaramanga|pereira|manizales|cucuta|santa marta";
@@ -466,12 +468,17 @@ export function isWorldwideCountryList(text: string | null | undefined): boolean
   let us = 0;
   let foreign = 0;
   for (const part of parts) {
-    if (hasExplicitUsCountry(part) || /^(us|usa)$/i.test(part) || /^\(?us\)?$/i.test(part)) {
+    const token = part.replace(/^\(+|:\\s*|,\s*/g, "").replace(/\)+$/g, "").trim();
+    if (hasExplicitUsCountry(part) || /^(us|usa)$/i.test(token) || /^\(?us\)?$/i.test(token)) {
       us += 1;
       continue;
     }
-    // Count countries and unambiguous foreign cities, not US namesakes like Ontario / Vancouver.
-    if (hasForeignCountry(part) || hasUnambiguousForeignCity(part) || hasWorldwide(part) || hasSafeForeignIso(part) || ISO_NON_US.has(part.toLowerCase())) {
+    // 2-letter USPS abbreviations (IL, IN, CA, CO, …) are not foreign ISO codes.
+    if (/^[A-Za-z]{2}$/.test(token) && (hasSafeUsStateAbbrev(` ${token}`) || hasAmbiguousUsStateAbbrev(` ${token}`) || /^(AL|AK|AZ|AR|CA|CO|CT|DC|DE|FL|GA|HI|IA|ID|IL|IN|KS|KY|LA|MA|MD|ME|MI|MN|MO|MS|MT|NC|ND|NE|NH|NJ|NM|NV|NY|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VA|VT|WA|WI|WV|WY)$/i.test(token))) {
+      continue;
+    }
+    // Only count countries / worldwide, not city namesakes (Geneva, IL; Ontario, CA).
+    if (hasForeignCountry(part) || hasWorldwide(part) || hasSafeForeignIso(part)) {
       foreign += 1;
     }
   }

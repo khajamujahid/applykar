@@ -176,6 +176,12 @@ describe("F8 detectUsScope", () => {
     expect(detectUsScope({ location: "Blainville, QC, CA" })).toBe("non_us");
     expect(detectUsScope({ location: "Montréal, QC" })).toBe("non_us");
     expect(detectUsScope({ location: "Denver, CO" })).toBe("us");
+    expect(detectUsScope({ location: "Quebec City, CA" })).toBe("non_us");
+    expect(detectUsScope({ location: "Grande Prairie, AB , CA" })).toBe("non_us");
+    expect(detectUsScope({ location: "Chicago, IL, United States" })).toBe("us");
+    expect(detectUsScope({ location: "Geneva, IL, United States" })).toBe("us");
+    expect(detectUsScope({ location: "Notre Dame, IN, United States" })).toBe("us");
+    expect(detectUsScope({ location: "Ontario, CA, United States" })).toBe("us");
   });
 });
 
