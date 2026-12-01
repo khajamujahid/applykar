@@ -139,7 +139,8 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
 
   // ATS #6/#8: export control / U.S. Person. As a U.S. lawful permanent resident he is a U.S. Person.
   if (/export[- ]control|\bu\.?s\.? person\b|\bitar\b|deemed export/i.test(q)) {
-    if (!opts.length) return { value: "U.S. Lawful Permanent Resident (Green Card holder)" };
+    // Workday hides the Yes/No options from us: a "please confirm YES if…" prompt wants Yes, not the status line.
+    if (!opts.length) return { value: /confirm|do you (meet|qualify)|are you (a )?u\.?s\.? person|meet (one of )?(these|the) status/i.test(q) ? "Yes" : "U.S. Lawful Permanent Resident (Green Card holder)" };
     if (yesNo(opts)) return { value: /confirm|meet one of|are you (a )?u\.?s\.? person|do you (meet|qualify)/i.test(q) ? "Yes" : "Yes" };
     const pr = opts.find((o) => /permanent resident|green card|\blpr\b/i.test(o) && !/not|non-/i.test(o));
     const person = opts.find((o) => /u\.?s\.? person/i.test(o) && !/\bnot\b|non-/i.test(o));

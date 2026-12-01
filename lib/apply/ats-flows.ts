@@ -190,7 +190,7 @@ function workdayValue(field: WorkdayField, request: ApplyRequest): string | null
           const match = value.match(/\$?\s*(\d{2,3}(?:,\d{3})+|\d{4,6})/);
           if (match) return match[1].replace(/,/g, "");
         }
-        if (!/birth|dob|of birth/i.test(field.label) && /date/i.test(field.label) && /start|available|begin|signature|signed|today/i.test(field.label) && !/^\d{2}\/\d{2}\/\d{4}$/.test(value)) {
+        if (!/birth|dob|of birth|government|civilian|military|federal|previous|prior/i.test(field.label) && /date/i.test(field.label) && /start|available|begin|signature|signed|today/i.test(field.label) && !/^\d{2}\/\d{2}\/\d{4}$/.test(value)) {
           const now = new Date();
           return `${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}/${now.getFullYear()}`;
         }
@@ -198,7 +198,8 @@ function workdayValue(field: WorkdayField, request: ApplyRequest): string | null
       }
       if (/hear about|referral|^source$/i.test(field.label)) return savedValue(answers, "referral_source");
       if (/please check one of the boxes|self-identif/i.test(field.label)) return savedValue(answers, "eeo_disability");
-      if (!/birth|dob|of birth/i.test(field.label) && (/^(date|today'?s date|signature date|date signed)$/i.test(field.label) || /earliest date you can start|date you can start|available (start )?date|start date/i.test(field.label))) {
+      // #11: "Government Civilian Start Date" and other past-employment dates are never today.
+      if (!/birth|dob|of birth|government|civilian|military|federal|previous|prior|employment (start|end)|separation/i.test(field.label) && (/^(date|today'?s date|signature date|date signed)$/i.test(field.label) || /earliest date you can start|date you can start|available (start )?date|start date/i.test(field.label))) {
         const now = new Date();
         const mm = String(now.getMonth() + 1).padStart(2, "0");
         const dd = String(now.getDate()).padStart(2, "0");

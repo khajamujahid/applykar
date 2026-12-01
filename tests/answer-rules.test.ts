@@ -186,3 +186,14 @@ describe("ATS final re-test (#52/#53)", () => {
     expect(ruleAnswer("Are you willing to work on Full time role?", ["Yes", "No"], () => null)).toEqual({ value: "Yes" });
   });
 });
+
+describe("Workday GE/NGC (#6/#11)", () => {
+  it("#6 U.S. Person confirm prompt is Yes", () => {
+    const q = "Many of our roles require access to U.S. export-controlled information. Therefore, employment may be contingent upon the ability to prove that you meet the status of a U.S. Person as one of the following: U.S. lawful permanent resident, U.S. Citizen. please confirm YES if you currently meet one of these statuses.";
+    expect(ruleAnswer(q, [], () => null)).toEqual({ value: "Yes" });
+    expect(ruleAnswer(q, ["Yes", "No"], () => null)).toEqual({ value: "Yes" });
+  });
+  it("#11 government civilian start date is skipped", () => {
+    expect(ruleAnswer("Government Civilian Start Date", [], () => null)).toEqual({ skip: true });
+  });
+});
