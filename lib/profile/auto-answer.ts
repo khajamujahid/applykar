@@ -21,7 +21,7 @@ export type AutoContext = {
 };
 
 export const SENSITIVE_RE =
-  /social security|\bssn\b|\bsin number|tax id|\bitin\b|signature|\be-?sign\b|sign (here|below)|attest|under penalty|certify that|driver'?s licen[cs]e (number|no)|passport (number|no)|bank (account|details|info)|routing (number|no)|account number|credit card|national id|alien (registration )?number|a-?number/i;
+  /social security|\bssn\b|\bsin number|tax id|\bitin\b|signature|\be-?sign\b|sign (here|below)|attest|under penalty|certify that|driver'?s licen[cs]e (number|no)|passport (number|no)|bank (account|details|info)|routing (number|no)|account number|credit card|national id|alien (registration )?number|a-?number|\bconsent\b|\bsms\b|text messag|privacy (policy|notice|statement|act)|\bccpa\b|california (consumer )?privacy|\b(call|interview|session)s? (may be |will be )?record|record(ed|ing) (of )?(this|the|our|your) (call|interview|conversation)|background (check|screen|investigation)/i;
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 function toMonth(value: string | undefined, now = new Date()): number | null {

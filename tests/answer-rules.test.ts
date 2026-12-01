@@ -121,3 +121,31 @@ describe("answer rules (re-test round 2)", () => {
     expect(ans("Have you ever been discharged or terminated from employment?", ["Yes", "No"])).toEqual({ value: "No" });
   });
 });
+
+describe("answer rules (round 5)", () => {
+  it("(c) travel percentage: lowest band", () => {
+    expect(ans("What percentage of time are you willing to spend on travel?", ["None", "0-25%", "25%-50%", "50%-75%", "75% or greater"])).toEqual({ value: "0-25%" });
+    expect(ans("Travel required", ["Up to 50%", "Up to 10%", "Up to 25%"])).toEqual({ value: "Up to 10%" });
+    expect(ans("What percentage of travel are you comfortable with?")).toEqual({ value: "Up to 25%" });
+    expect(ans("Are you willing to travel?", ["Yes", "No"])).toBeNull();
+  });
+  it("(a) under-18 and at-least-18 questions answer as an adult", () => {
+    expect(ans("If you are under 18 years age, can you provide the required proof of your eligibility of work?", ["Yes", "No"])).toEqual({ value: "No" });
+    expect(ans("If you are under 18 years of age, can you provide required proof of your eligibility to work?", ["Yes", "No", "Not applicable - I am 18 or older"])).toEqual({ value: "Not applicable - I am 18 or older" });
+    expect(plan("Are you at least 18 years of age?", ["Yes", "No"]).answers[0]?.value).toBe("Yes");
+  });
+});
+
+describe("(e) autoAnswer leaves consent questions blank", () => {
+  it("returns null for SMS, privacy, recording, CCPA and background consent", async () => {
+    const { autoAnswer } = await import("@/lib/profile/auto-answer");
+    const ctx = { resumeText: "Software Engineer\nPython SQL", resume: null } as never;
+    for (const q of [
+      "I consent to receive SMS text messages about my application",
+      "I have read and agree to the Privacy Policy",
+      "Do you consent to this interview being recorded?",
+      "CCPA notice: I acknowledge the California Consumer Privacy Act disclosure",
+      "Do you authorize a background check?",
+    ]) expect(autoAnswer(q, ["Yes", "No"], ctx)).toBeNull();
+  });
+});

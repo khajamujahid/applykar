@@ -222,6 +222,18 @@ async function fillControl(page: Page, id: string, value: string, label?: string
     return;
   }
   const dbg = (m: string) => process.env.APPLY_DEBUG && console.log(`  ${id} ${m}`);
+  // Hidden duplicate ids (Taleo renders a second, display:none #firstName etc.): use a visible twin, or skip at once
+  // instead of waiting out Playwright's fill timeout.
+  if (!(await control.isVisible().catch(() => false))) {
+    const twin = page.locator(`:is(input, textarea)#${cssEscape(id.replace(/^#/, ""))}`).filter({ visible: true }).first();
+    if (!id.includes(" ") && !id.startsWith("[") && (await twin.count().catch(() => 0)) > 0) control = twin;
+    else {
+      const byLabel = label ? page.getByLabel(label.replace(/\s*\*$/, ""), { exact: false }).filter({ visible: true }).first() : null;
+      if (byLabel && (await byLabel.count().catch(() => 0)) > 0 && (await byLabel.fill(value, { timeout: 2_000 }).then(() => true).catch(() => false))) return;
+      dbg("hidden; skipped");
+      return;
+    }
+  }
   value = await fieldValue(control, value);
   const t1 = Date.now();
   await control.fill(value).catch((e) => dbg(`fill err ${String(e).slice(0, 200)}`));
@@ -435,7 +447,17 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   }
   await snap();
   mark("filled");
-  const filled = plan.answers.map((answer) => ({ question: answer.label, answer: answer.value }));
+  // Count only what the page really shows: hidden or unfillable text fields are not "filled".
+  const filled: { question: string; answer: string }[] = [];
+  for (const answer of plan.answers) {
+    if (answer.kind !== "choice") {
+      const control = GENERATED_ID.test(answer.id) ? page.getByLabel(answer.label.replace(/\s*\*$/, ""), { exact: false }).first() : controlLocator(page, answer.id);
+      const visibleTwin = page.locator(`:is(input, textarea)#${cssEscape(answer.id.replace(/^#/, ""))}`).filter({ visible: true }).first();
+      const shown = await (await visibleTwin.count().catch(() => 0) ? visibleTwin : control).inputValue({ timeout: 1_000 }).catch(() => null);
+      if (shown !== null ? !shown.trim() : !(await control.isVisible().catch(() => false))) continue;
+    }
+    filled.push({ question: answer.label, answer: answer.value });
+  }
   if (request.resumeFilePath && (await page.locator("input[type='file']").count()) > 0) {
     // Pick the real resume field: id/name says resume/cv, else a PDF-accepting input that is not an
     // "Autofill from resume" picker (Ashby) or a photo field (Workable).

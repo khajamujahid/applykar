@@ -457,7 +457,9 @@ async function fillWorkdayHistory(page: Page, request: ApplyRequest) {
       }
       await fillGroupText(group, "jobTitle", role.role);
       await fillGroupText(group, "companyName", role.company.replace(/\s*\(client:.*\)$/i, "") || role.company);
-      await fillGroupText(group, "location", role.location);
+      // Required on some tenants (Interpublic); the resume rarely has a per-role city, so fall back to where he lives.
+      const home = [savedValue(request.answers, "city"), savedValue(request.answers, "state_region")].filter(Boolean).join(", ") || savedValue(request.answers, "location");
+      await fillGroupText(group, "location", role.location || home || undefined);
       const start = monthYear(role.startDate);
       if (start) await typeWorkdayDate(group, "startDate", start);
       const end = monthYear(role.endDate);

@@ -45,6 +45,15 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
     return { value: opts.find((o) => /18 or older|over 18|not under|i am 18|n\/?a\b|not applicable/i.test(o)) ?? firstNo(opts) ?? "No" };
   }
 
+  // Travel percentage bands ("None / 0-25% / 25%-50% …"): the lowest real band, not "None" (which can read as unwilling).
+  if (/travel/i.test(q) && (/percent|%|how much/i.test(q) || opts.filter((o) => /%/.test(o)).length >= 2)) {
+    const bands = opts
+      .map((o) => ({ o, lo: Number((o.match(/(\d+)\s*%?/) ?? [])[1] ?? NaN) }))
+      .filter((b) => /%/.test(b.o) && Number.isFinite(b.lo) && !/^\s*0\s*%\s*$/.test(b.o));
+    if (bands.length) return { value: bands.sort((a, b) => a.lo - b.lo)[0]!.o };
+    if (!opts.length) return { value: "Up to 25%" };
+  }
+
   // B20: GPA is not on his resume; never put a degree name in a GPA box.
   // GPA / test scores are not on his resume: N/A (never a degree name).
   // Test acronyms only in caps ("Act" in VEVRAA / ADA text is not the ACT), or lowercase with "score".
