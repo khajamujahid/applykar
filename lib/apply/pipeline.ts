@@ -515,6 +515,11 @@ export async function drainQueue(
       .values({ runtime, launchMs, durationMs: Date.now() - started, processed, requeued, error: runError })
       .catch(() => undefined);
   }
+  // Next batch (within the daily limit) so the hand-off below keeps going without anyone pressing a button.
+  if (!options.ids && !browserBroken) {
+    const { autoQueue } = await import("@/lib/apply/auto-pick");
+    await autoQueue().catch(() => undefined);
+  }
   const remaining = await getDb().execute(sql`SELECT 1 FROM applications WHERE status = 'queued' LIMIT 1`);
   const rows = "rows" in remaining ? remaining.rows : remaining;
   const secret = process.env.WORKER_SECRET || process.env.CRON_SECRET;
