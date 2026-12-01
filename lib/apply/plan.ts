@@ -30,6 +30,8 @@ export type ApplyPlan = {
   answers: PlannedAnswer[];
   missing: string[];
   resume: boolean;
+  /** Required items left for the owner on purpose, with why (signature, consent, legal certification, …). */
+  needsYou?: { question: string; reason: string }[];
   /** Answers drafted from the resume for questions with no saved answer (saved back as "Auto from resume"). */
   auto: { key: string | null; question: string; answer: string }[];
 };
@@ -77,7 +79,8 @@ function parseDateish(value: string | null | undefined): Date | null {
   if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
   const weeks = /(\d+)\s*weeks?/i.exec(v);
   // "Immediately" means today (B16), not two weeks out.
-  if (weeks || /immediate|asap|now/i.test(v)) return new Date(Date.now() + (weeks ? Number(weeks[1]) * 7 : 0) * 86_400_000);
+  // When a form insists on a date, "Immediately" becomes two weeks out (text fields keep "Immediately").
+  if (weeks || /immediate|asap|now/i.test(v)) return new Date(Date.now() + (weeks ? Number(weeks[1]) * 7 : 14) * 86_400_000);
   const parsed = Date.parse(v);
   return Number.isNaN(parsed) ? null : new Date(parsed);
 }
@@ -91,6 +94,7 @@ export function planForm(questions: FormQuestion[], answers: AnswerRecord[], app
   const planned: PlannedAnswer[] = [];
   const missing: string[] = [];
   const drafted: ApplyPlan["auto"] = [];
+  const needsYou: NonNullable<ApplyPlan["needsYou"]> = [];
   let resume = false;
 
   for (const question of questions) {
@@ -117,7 +121,10 @@ export function planForm(questions: FormQuestion[], answers: AnswerRecord[], app
       if ("skip" in rule) continue;
       const value = "value" in rule ? matchOption(rule.value, question.options) : null;
       if (value) planned.push({ id: question.id, label, value, kind: question.kind === "choice" ? "choice" : "text" });
-      else if (question.required) missing.push(label);
+      else if (question.required) {
+        missing.push(label);
+        if ("leave" in rule) needsYou.push({ question: label, reason: rule.reason ?? "personal or legal item for you to answer" });
+      }
       continue;
     }
     const found = answerFor(label, answers, applicant);
@@ -143,5 +150,5 @@ export function planForm(questions: FormQuestion[], answers: AnswerRecord[], app
     });
   }
 
-  return { ready: missing.length === 0, answers: planned, missing, resume, auto: drafted };
+  return { ready: missing.length === 0, answers: planned, missing, resume, auto: drafted, needsYou };
 }

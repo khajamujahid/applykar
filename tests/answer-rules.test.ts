@@ -18,15 +18,15 @@ describe("answer rules (tester bugs)", () => {
     expect(plan("Electronic Signature").missing).toHaveLength(1);
     expect(plan("Today's Date (signature date)").missing).toHaveLength(1);
     expect(plan("I consent to be contacted via text messages for this job.").missing).toHaveLength(1);
-    expect(ans("I consent to a background check and drug screening if an offer is made.", ["Yes", "No"])).toEqual({ leave: true });
-    expect(ans("I agree that I will not disclose or use, while interviewing with or employed by GE Aerospace, any confidential or proprietary information of others", ["Yes", "No"])).toEqual({ leave: true });
+    expect(ans("I consent to a background check and drug screening if an offer is made.", ["Yes", "No"])).toMatchObject({ leave: true });
+    expect(ans("I agree that I will not disclose or use, while interviewing with or employed by GE Aerospace, any confidential or proprietary information of others", ["Yes", "No"])).toMatchObject({ leave: true });
   });
   it("answers the inverted under-18 question as an adult", () => {
     expect(plan("If you are under 18 years of age, can you provide required proof of your eligibility to work?", ["Yes", "No", "I am 18 or older"]).answers[0]?.value).toBe("I am 18 or older");
   });
   it("is not authorized outside the U.S. and does not relocate abroad", () => {
     expect(ans("Are you legally authorized to work in Canada?", ["Yes", "No"])).toEqual({ value: "No" });
-    expect(ans("Will you now or in the future require visa sponsorship to work in the United Kingdom?", ["Yes", "No"])).toEqual({ leave: true });
+    expect(ans("Will you now or in the future require visa sponsorship to work in the United Kingdom?", ["Yes", "No"])).toMatchObject({ leave: true });
     expect(ans("Are you currently based in Canada, or willing to relocate to Canada?", ["Yes", "No"])).toEqual({ value: "No" });
   });
   it("government, competitor and export-control questions", () => {
@@ -39,7 +39,7 @@ describe("answer rules (tester bugs)", () => {
   });
   it("relocation, commute and place answers", () => {
     expect(ans("This role requires working onsite in Pleasanton, CA five days per week. Are you currently located within reasonable commuting distance of Pleasanton, or are you willing to relocate before your start date?", ["Yes", "No"])).toEqual({ value: "Yes" });
-    expect(ans("This role requires being on site. Will you be able to commute to the Ft. Meade, Maryland area?", ["Yes", "No"])).toEqual({ leave: true });
+    expect(ans("This role requires being on site. Will you be able to commute to the Ft. Meade, Maryland area?", ["Yes", "No"])).toMatchObject({ leave: true });
     expect(ans("Which available location(s) on the posting are you open to relocating to? Type city and states below (e.g. Palmdale, CA).")).toEqual({ value: "Open to relocate anywhere in the US" });
     expect(ans("If located in the US, in what city and state do you reside?")).toEqual({ value: "New Haven, Connecticut" });
     expect(ans("Current Location", ["Canada - Ontario", "US - California", "US - Connecticut"])).toEqual({ value: "US - Connecticut" });
@@ -62,5 +62,32 @@ describe("single-figure fields (Breezy salary)", () => {
     const { singleFigure } = await import("@/lib/apply/browser");
     expect(singleFigure("$95,000–$120,000 per year (or C2C at $65/hr+)")).toBe("95000");
     expect(singleFigure("120k")).toBe("120000");
+  });
+});
+
+describe("ATS phase 2 answers", () => {
+  it("test scores, terminations, referrals, visa type, conflicts, HCP, clearance", () => {
+    expect(ans("SAT Score")).toEqual({ value: "N/A" });
+    expect(ans("GPA (Doctorate)")).toEqual({ value: "N/A" });
+    expect(ans("SpaceX & SpaceXAI/SI Employment History")).toEqual({ value: "No" });
+    expect(ans("Have you ever been terminated from employment or asked to resign by an employer?", ["Yes", "No"])).toEqual({ value: "No" });
+    expect(ans("Please provide the date you can start.")).toEqual({ value: "Immediately" });
+    expect(ans("Were you referred by an AEVEX employee?", ["Yes", "No"])).toEqual({ value: "No" });
+    expect(ans("If yes, please enter visa type")).toEqual({ value: "N/A" });
+    expect(ans("If hired, would you have any ongoing outside employment, consulting, or business activities that could conflict with this role?")).toEqual({ value: "No" });
+    expect(ans("Are you: (A) A physician (B) a Massachusetts-licensed prescriber or (C) None of the above.", ["(A) Physician", "(B) Prescriber", "(C) None of the above"])).toEqual({ value: "(C) None of the above" });
+    expect(ans("Which type of active U.S. clearance do you hold?", ["None", "Secret", "Top Secret"])).toEqual({ value: "None" });
+    expect(ans("If you are authorized to work in the United States, what is your current work authorization status?", ["US Citizen", "Green Card / Permanent Resident", "H-1B"])).toEqual({ value: "Green Card / Permanent Resident" });
+    expect(ans("This is a hybrid role in Pittsburgh, PA. Please confirm how you will be able to meet this requirement.")).toEqual({ value: "Yes - I am open to relocating and can meet the hybrid/onsite schedule." });
+    expect(ans("What is your preferred work location?", ["Austin, TX", "Remote", "Dallas, TX"])).toEqual({ value: "Remote" });
+  });
+  it("leaves legal items for him with a reason", () => {
+    expect(ans("I hereby declare that the information provided is true and accurate")).toMatchObject({ leave: true });
+    expect(ans("Legal Agreements")).toMatchObject({ leave: true, reason: "legal agreement for you to accept" });
+    expect(ans("CCPA Notification")).toMatchObject({ leave: true });
+    expect(ans("I acknowledge that Berkshire Grey is an Equal Opportunity Employer")).toMatchObject({ leave: true });
+    expect(ans("What is the Country of your birth?")).toMatchObject({ leave: true });
+    const p = plan("By clicking Submit I certify that all statements made in this application are true and complete.");
+    expect(p.needsYou?.[0]?.reason).toBe("legal certification you must make yourself");
   });
 });

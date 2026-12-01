@@ -240,7 +240,7 @@ async function fieldValue(control: import("playwright-core").Locator, value: str
     .catch(() => null);
   if (!info) return value;
   if (info.type === "date") {
-    const d = /immediate|asap|now/i.test(value) ? new Date() : /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.test(value) ? new Date(value) : null;
+    const d = /immediate|asap|now/i.test(value) ? new Date(Date.now() + 14 * 86_400_000) : /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.test(value) ? new Date(value) : null;
     if (d && !Number.isNaN(d.getTime())) return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
   const numeric = info.type === "number" || /numeric|decimal/.test(info.mode) || /^\[?\\?d|^\[0-9/.test(info.pattern) || /salary|compensation|cSalary/i.test(info.name);
@@ -438,7 +438,7 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   if (!plan.ready || !request.submit) {
     await shoot();
     const note = !plan.ready
-      ? `Filled known answers. Did not submit. Unanswered: ${plan.missing.join("; ")}`
+      ? `Filled known answers. Did not submit. Unanswered: ${plan.missing.join("; ")}${plan.needsYou?.length ? `. Needs you: ${plan.needsYou.map((n) => `${n.question.slice(0, 80)} (${n.reason})`).join("; ")}` : ""}`
       : "Form filled from saved answers. Submit is off.";
     return { status: plan.ready ? "ready" : "skipped", missing: plan.missing, proofNote: note, screenshotPath, answers: filled };
   }

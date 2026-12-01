@@ -21,7 +21,7 @@ export type AutoContext = {
 };
 
 export const SENSITIVE_RE =
-  /social security|\bssn\b|\bsin number|tax id|\bitin\b|signature|e-?sign|sign (here|below)|attest|under penalty|certify that|driver'?s licen[cs]e (number|no)|passport (number|no)|bank (account|details|info)|routing (number|no)|account number|credit card|national id|alien (registration )?number|a-?number/i;
+  /social security|\bssn\b|\bsin number|tax id|\bitin\b|signature|\be-?sign\b|sign (here|below)|attest|under penalty|certify that|driver'?s licen[cs]e (number|no)|passport (number|no)|bank (account|details|info)|routing (number|no)|account number|credit card|national id|alien (registration )?number|a-?number/i;
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 function toMonth(value: string | undefined, now = new Date()): number | null {
@@ -238,12 +238,23 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     }
     return short;
   }
+  // "…? Please provide details / Can you provide examples": a short story from real bullets, not a bare Yes/No.
+  if (!options.length && /provide (some |more )?(details|examples?)|please (describe|explain|elaborate)|give (an |some )?examples?|share (an |some )?examples?/i.test(q)) {
+    const picks = bestBullets(q, ctx, 2);
+    if (picks.length) {
+      const [a, b] = picks;
+      const lead = `Yes. As ${/^[aeiou]/i.test(a!.role) ? "an" : "a"} ${a!.role} at ${a!.company}, I ${sentence(a!.text)}.`;
+      const more = b ? ` ${b.company === a!.company ? "I also" : `At ${b.company}, I`} ${sentence(b.text)}.` : "";
+      return `${lead}${more}`.slice(0, 1200);
+    }
+  }
   const whichQ = /which (one|ones)|if so,? which|what (tools|frameworks|languages|technologies)|list/i.test(q);
   const yesNoQ = /^(do|does|are|is|have|has|can|will|would)\b/i.test(q) || options.some((o) => /^(yes|no)$/i.test(o.trim()));
   if (terms.length && (whichQ || yesNoQ)) {
     if (options.length) {
       if (options.every((o) => /^(yes|no)/i.test(o.trim()) || !o.trim())) return pick(found.length ? "Yes" : "No");
       const opt = options.find((o) => mentions(corpus, o.trim())) ?? null;
+      if (!opt && whichQ) return options.find((o) => /^(none|n\/?a|not applicable|i have not|other)/i.test(o.trim())) ?? null;
       return opt ?? pick(found.length ? "Yes" : "No");
     }
     if (whichQ && !yesNoStart(q)) return found.length ? found.join(", ") : null;
@@ -262,9 +273,20 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     const supported = options.filter((o) => o.trim().length > 2 && mentions(corpus, o.trim()));
     if (supported.length === 1) return supported[0]!;
     // "Select all that apply" with nothing on the resume: the explicit none option when there is one.
-    if (!supported.length && /select all|all that apply|any of the following|which of (these|the following)/i.test(q)) return options.find((o) => /^(none|n\/?a|not applicable|i do not have)/i.test(o.trim())) ?? null;
+    if (!supported.length && /select all|all that apply|any of the following|which of (these|the following)|^which .{0,60}(have you used|do you use|have you worked with)/i.test(q)) return options.find((o) => /^(none|n\/?a|not applicable|i do not have)/i.test(o.trim())) ?? null;
     if (yesNoQ && kind === "choice") return null;
     return null;
+  }
+  // #16: certifications -> the resume's own list, else None.
+  if (/certification|certificates?\b|licen[cs]es? (do you|held)/i.test(q) && !/certify/i.test(q)) {
+    const certs = (ctx.resume?.certifications ?? []).map((c) => c.name).filter(Boolean);
+    if (options.length) return certs.length ? options.find((o) => certs.some((c) => mentions(c, o.trim()) || mentions(o, c))) ?? null : options.find((o) => /^(none|n\/?a|not applicable)/i.test(o.trim())) ?? null;
+    return certs.length ? certs.join(", ") : "None";
+  }
+  // #23: "highlight 2-3 relevant projects" style prompts get bullets from the resume.
+  if (!options.length && /bullet ?points?|highlight .{0,40}(projects|experience)|most relevant (work|projects|experience)/i.test(q)) {
+    const picks = bestBullets(`${q} ${ctx.job?.title ?? ""}`, ctx, 3);
+    if (picks.length) return picks.map((p) => `- ${p.text.replace(/\.$/, "")} (${p.role}, ${p.company})`).join("\n").slice(0, 1200);
   }
   // Free text from resume bullets only for open-ended prompts (never for short factual fields).
   if (q.length > 25 && /\b(tell|describe|explain|why|how|example|share|walk|summar|what (experience|project|have you|did you|was your)|experience (with|in|using))/i.test(q)) {

@@ -8,7 +8,7 @@
  *  - { skip: true }: a conditional follow-up that does not apply to him; leave it blank and do not block.
  *  - { value }: the answer, mapped to the form's options by the caller.
  */
-export type RuleResult = { leave: true } | { skip: true } | { value: string } | null;
+export type RuleResult = { leave: true; reason?: string } | { skip: true } | { value: string } | null;
 
 const NON_US =
   /\b(canada|canadian|united kingdom|u\.k\.|\buk\b|britain|british|england|scotland|wales|ireland|europe|european|\beu\b|eea|india|mexico|australia|new zealand|germany|france|netherlands|spain|brazil|singapore|japan|latam|latin america|philippines|poland|portugal|israel|argentina|colombia|costa rica|uruguay|chile|toronto|vancouver|montreal|ottawa|calgary|london|dublin|berlin, germany|amsterdam|paris|madrid|bangalore|bengaluru|hyderabad|mumbai|delhi|gurgaon|pune|sydney|melbourne|tel aviv|warsaw|krakow|lisbon|sao paulo)\b/i;
@@ -23,15 +23,21 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   if (!q) return null;
   const opts = options.map((o) => o.trim()).filter(Boolean);
 
+  // Legal statements and identity details only he can give (Needs you, with the reason shown).
+  if (/i hereby (declare|certify|affirm)|declare that (the|all) (information|statements)|i certify|certify that|\battest|under penalty/i.test(q)) return { leave: true, reason: "legal certification you must make yourself" };
+  if (/^legal agreements?$|terms (and|&) conditions|i agree to the (terms|privacy)|legal (agreement|terms)/i.test(q)) return { leave: true, reason: "legal agreement for you to accept" };
+  if (/\bccpa\b|notice at collection|privacy notification|california (consumer )?privacy/i.test(q)) return { leave: true, reason: "privacy notice consent (CCPA)" };
+  if (/equal (employment )?opportunity employer/i.test(q) && /acknowledg|agree|understand|confirm/i.test(q)) return { leave: true, reason: "EEO acknowledgment" };
+  if (/country of (your )?birth|place of birth|birth ?country|countries (of which|where) you (are|hold) (a )?citizen|list (all )?(of )?(your )?(countries of )?citizenships?|all countries .{0,30}citizen/i.test(q)) return { leave: true, reason: "birth country / citizenship details" };
+
   // B6/B7: signatures and the date that goes with them are his to sign.
-  if (/signature|e-?sign|sign (here|below)|sign your name|electronically sign|today'?s date/i.test(q)) return { leave: true };
+  if (/signature|\be-?sign\b|sign (here|below)|sign your name|electronically sign|today'?s date/i.test(q)) return { leave: true, reason: "signature" };
   // B5: consent to texts, data processing, background checks, call recording.
-  if (/\bconsent\b|text messag|\bsms\b|receive texts|opt.?in to (text|messages)|record(ing|ed)? (of )?(the |this |your )?(interview|call|conversation)|(interview|call)s? (may|will) be recorded/i.test(q)) return { leave: true };
-  if (/privacy (notice|policy|statement)/i.test(q) && /read|agree|acknowledg|accept|understand/i.test(q)) return { leave: true };
-  if (/background (check|screen|investigation)/i.test(q) && /authori[sz]|agree|consent|acknowledg|permission/i.test(q)) return { leave: true };
+  if (/\bconsent\b|text messag|\bsms\b|receive texts|opt.?in to (text|messages)|record(ing|ed)? (of )?(the |this |your )?(interview|call|conversation)|(interview|call)s? (may|will) be recorded/i.test(q)) return { leave: true, reason: "consent (texts / recording)" };
+  if (/privacy (notice|policy|statement)/i.test(q) && /read|agree|acknowledg|accept|understand/i.test(q)) return { leave: true, reason: "privacy consent" };
+  if (/background (check|screen|investigation)/i.test(q) && /authori[sz]|agree|consent|acknowledg|permission/i.test(q)) return { leave: true, reason: "background check consent" };
   // ATS #5: confidentiality / non-disclosure attestation ("I agree that I will not disclose…").
-  if (/i agree that i will not disclose|will not (disclose|use).{0,80}confidential|confidential (or|and) proprietary information/i.test(q)) return { leave: true };
-  if (/\battest|under penalty|i certify|certify that|hereby (certify|affirm)/i.test(q)) return { leave: true };
+  if (/i agree that i will not disclose|will not (disclose|use).{0,80}confidential|confidential (or|and) proprietary information/i.test(q)) return { leave: true, reason: "confidentiality attestation" };
 
   // B8: inverted age question ("If you are under 18 …"). He is an adult.
   if (/\b(under|younger than|less than) (the age of )?18\b|\bif you are a minor\b/i.test(q)) {
@@ -40,7 +46,32 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   }
 
   // B20: GPA is not on his resume; never put a degree name in a GPA box.
-  if (/\bgpa\b|grade point/i.test(q)) return opts.length ? null : { leave: true };
+  // GPA / test scores are not on his resume: N/A (never a degree name).
+  if (/\bgpa\b|grade point|\b(sat|act|gre|gmat|lsat|mcat)\b( score)?/i.test(q) && !/\bsaturday\b/i.test(q)) {
+    return opts.length ? (opts.find((o) => /^(n\/?a|not applicable|none)\b/i.test(o)) ? { value: opts.find((o) => /^(n\/?a|not applicable|none)\b/i.test(o))! } : null) : { value: "N/A" };
+  }
+  // Employment history with the hiring company (SpaceX-style widget) -> none.
+  if (/^(?!employment)[\w&/ .'-]{2,60} employment history$/i.test(q)) return { value: opts.length ? (firstNo(opts) ?? "No") : "No" };
+  // #13: never terminated / asked to resign.
+  if (/terminated|asked to resign|discharged|dismissed from|fired from/i.test(q)) return { value: opts.length ? (firstNo(opts) ?? "No") : "No" };
+  // #14 / #21: employee referral -> No.
+  if (/referr(ed|al)\b/i.test(q) && /employee|by (a|an|any)\b|current|staff|someone/i.test(q) && !/how did you|source/i.test(q)) return { value: opts.length ? (firstNo(opts) ?? "No") : "No" };
+  // #15: visa type follow-up -> N/A (permanent resident).
+  if (/visa type|type of visa/i.test(q)) return { value: opts.length ? (opts.find((o) => /^(n\/?a|not applicable|none)\b|permanent resident|green card/i.test(o)) ?? "N/A") : "N/A" };
+  // #16: outside employment / conflicts -> No.
+  if (/outside (employment|business|consulting)|conflict of interest|could conflict|conflicts? with (this role|the company)/i.test(q)) return { value: opts.length ? (firstNo(opts) ?? "No") : "No" };
+  // #32: payments to health care professionals -> None of the above (software engineer).
+  if (/health ?care professional|\bhcps?\b|physician|prescriber/i.test(q) && opts.length) {
+    const none = opts.find((o) => /none of the above|^none\b|not applicable|neither/i.test(o));
+    if (none) return { value: none };
+  }
+  // #24: clearance -> None.
+  if (/clearance/i.test(q)) {
+    if (!opts.length) return /^(do|does|have|are)\b/i.test(q) ? { value: "No" } : { value: "None" };
+    const none = opts.find((o) => /^(none|no( active)? clearance|n\/?a|not applicable|i do not (have|hold))/i.test(o.trim()));
+    if (none) return { value: none };
+    if (yesNo(opts)) return { value: "No" };
+  }
 
   // B2-B4: other countries. He is authorized in the U.S. only and is not relocating abroad.
   if (NON_US.test(q) && !US_MARK.test(q)) {
@@ -78,8 +109,22 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
     return pr ? { value: pr } : person ? { value: person } : null;
   }
 
+  // #21: free-text citizenship / eligibility.
+  if (!opts.length && /citizenship|employment eligibility|work (authori[sz]ation|eligibility) status|current work authori[sz]ation/i.test(q)) {
+    return { value: "U.S. Lawful Permanent Resident (Green Card holder), authorized to work for any U.S. employer without sponsorship" };
+  }
+  // #21: "This is a hybrid role in X. Please confirm how you will meet this requirement" -> open to relocate.
+  if (/hybrid|on-?site|in[- ]office/i.test(q) && /confirm|able to meet|meet this requirement/i.test(q) && !(NON_US.test(q) && !US_MARK.test(q))) {
+    return opts.length ? { value: opts.find((o) => /relocat|yes|able|will/i.test(o) && !/\bnot\b|unable/i.test(o)) ?? "Yes" } : { value: "Yes - I am open to relocating and can meet the hybrid/onsite schedule." };
+  }
+  // #27: preferred work location from a list -> closest option (Connecticut, remote, anywhere).
+  if (opts.length && /preferred (work )?location|location preference|where would you (like|prefer) to work/i.test(q)) {
+    const best = opts.find((o) => /connecticut|\bct\b|new haven|hartford/i.test(o)) ?? opts.find((o) => /remote/i.test(o)) ?? opts.find((o) => /any(where)?|no preference|flexible|open/i.test(o)) ?? opts.find((o) => /new york|boston|\bny\b|\bma\b/i.test(o));
+    if (best) return { value: best };
+  }
+
   // B13: citizenship-status dropdowns that offer a permanent-resident option.
-  if (opts.length && /citizen|permanent resident|citizenship|immigration status|right to work|source of your/i.test(q)) {
+  if (opts.length && /citizen|permanent resident|citizenship|immigration status|right to work|source of your|authori[sz]ation status|eligibility/i.test(q)) {
     const pr = opts.find((o) => /permanent resident|green card|\blpr\b/i.test(o) && !/\bnot\b|non-/i.test(o));
     if (pr) return { value: pr };
   }
@@ -90,7 +135,7 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   }
 
   // B16: start date is "Immediately" (his saved availability), never a date two weeks out.
-  if (/date available|available start|start date|when can you (start|begin)|earliest (start|available)/i.test(q) && !/government|previous|employment (start|end)/i.test(q) && !opts.length) {
+  if (/date available|available start|start date|when can you (start|begin)|earliest (start|available)|date you (can|could) (start|begin)/i.test(q) && !/government|previous|employment (start|end)/i.test(q) && !opts.length) {
     return { value: saved("availability") ?? "Immediately" };
   }
   // B15: a startup / small-team story would mislabel Optum/Staples/BMW (not startups); he writes this one.
@@ -108,7 +153,7 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
     if (/relocat/i.test(q)) return { value: "Yes" };
     if (HOME_AREA.test(q)) return { value: "Yes" };
     // A named onsite site outside Connecticut: his call (distance, schedule).
-    if (/\b(to|of|in|near|from) (the )?[A-Z][a-zA-Z.]+/.test(q)) return { leave: true };
+    if (/\b(to|of|in|near|from) (the )?[A-Z][a-zA-Z.]+/.test(q)) return { leave: true, reason: "commute to a far onsite location" };
   }
 
   // B19: "If located in the US, in what city and state do you reside?" -> a place, not "Yes".
