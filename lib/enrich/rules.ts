@@ -339,6 +339,81 @@ function hasCanadianProvince(text: string): boolean {
   return new RegExp(`(?:^|,\\s*|\\s|\\/|\\|)\\s*(${CANADIAN_PROVINCE_ABBREV})\\b`, "i").test(value);
 }
 
+/** QC/ON/BC/AB (etc.) followed by CA or CAN — Canada, not California. */
+function hasCanadianProvinceAndCountry(text: string): boolean {
+  const value = fold(text);
+  if (new RegExp(`(?:^|,\\s*|\\s|\\/|\\|)\\s*(${CANADIAN_PROVINCE_ABBREV})\\b(?:\\s*,\\s*|\\s+)(CAN|Canada)\\b`, "i").test(value)) {
+    return true;
+  }
+  return new RegExp(`(?:^|,\\s*|\\s|\\/|\\|)\\s*(${CANADIAN_PROVINCE_ABBREV})\\s*,\\s*CA\\b`, "i").test(value);
+}
+
+const COLOMBIA_CITIES = "bogota|medellin|cali|cartagena|barranquilla|bucaramanga|pereira|manizales|cucuta|santa marta";
+
+/** "Bogotá, CUN, CO" — trailing CO after a Colombian city + region code is Colombia, not Colorado. */
+function hasColombiaTrailingCo(text: string): boolean {
+  const value = fold(text);
+  if (!new RegExp(`\\b(${COLOMBIA_CITIES})\\b`, "i").test(value)) return false;
+  if (/\b(united states|usa|colorado)\b/i.test(value)) return false;
+  return /(?:,\s*|\s)(?:[A-Za-z]{2,3}\s*,\s*)?CO\b/.test(text);
+}
+
+/** Country / region names, not city names that also exist in the US (Ontario, CA; Vancouver, WA). */
+const NON_US_COUNTRIES =
+  "united kingdom|england|scotland|wales|germany|deutschland|france|india|canada|australia|singapore|japan|netherlands|ireland|brazil|mexico|spain|italy|sweden|norway|denmark|finland|poland|portugal|israel|china|korea|taiwan|switzerland|europe|european union|uae|emea|apac|latam|latin america|czechia|czech republic|czech|malaysia|romania|pakistan|ukraine|hungary|austria|belgium|greece|turkey|thailand|vietnam|philippines|indonesia|argentina|chile|colombia|peru|nigeria|kenya|south africa|egypt|saudi arabia|hong kong|new zealand|united arab emirates";
+
+function hasForeignCountry(text: string): boolean {
+  return new RegExp(`\\b(${NON_US_COUNTRIES})\\b`, "i").test(fold(text));
+}
+
+/** Cities that should stay non-US even if a USPS abbreviation is also present (not Ontario, CA / Vancouver, WA). */
+const FOREIGN_CITIES_WITHOUT_US_NAMESAKE =
+  "bogota|medellin|cali|cartagena|barranquilla|toronto|montreal|calgary|ottawa|bangalore|bengaluru|hyderabad|pune|sao paulo|mexico city|tel aviv|dublin|amsterdam|rotterdam|utrecht|leusden|munich|frankfurt|hamburg|stuttgart|berlin|prague|bucharest|warsaw|krakow|lisbon|barcelona|madrid|stockholm|zurich|geneva|sydney|melbourne|brisbane|auckland|cork|kuala lumpur|islamabad|lahore|karachi";
+
+function hasUnambiguousForeignCity(text: string): boolean {
+  return new RegExp(`\\b(${FOREIGN_CITIES_WITHOUT_US_NAMESAKE})\\b`, "i").test(fold(text));
+}
+
+const US_CITIES =
+  "seattle|new york city|\\bnyc\\b|new york|los angeles|san francisco|san jose|boston|chicago|austin|dallas|denver|atlanta|miami|portland|philadelphia|phoenix|houston|detroit|minneapolis|pittsburgh|baltimore|charlotte|tampa|orlando|sacramento|san diego|las vegas|nashville|raleigh|columbus|indianapolis|kansas city|cincinnati|cleveland|milwaukee|honolulu|boulder|bethesda|fairfax|arlington|alexandria|reston|mclean|chantilly|springfield|hartford|dahlgren";
+
+function hasUsCity(text: string): boolean {
+  return new RegExp(`\\b(${US_CITIES})\\b`, "i").test(fold(text));
+}
+
+function hasStrongUsOnly(text: string): boolean {
+  return /\b(must be (?:located|based) in the (?:us|usa|united states)|(?:candidates )?must be based in the united states|united states only|usa only|us[- ]only|us only|remote within the united states)\b/i.test(
+    fold(text),
+  );
+}
+
+function hasBareUsToken(text: string): boolean {
+  return /(?:^|,\s*|\s|-|\/|\()\s*\bUS\b/.test(text) || /\bUS[- ]based\b/i.test(text);
+}
+
+function hasUsCountryOrState(text: string): boolean {
+  return (
+    hasExplicitUsCountry(text) ||
+    hasUsStateName(text) ||
+    hasSafeUsStateAbbrev(text) ||
+    hasAmbiguousUsStateAbbrev(text) ||
+    /\bremote\b[^.|]{0,24}\b(us|usa|united states)\b/i.test(text) ||
+    hasBareUsToken(text) ||
+    hasUsCity(text)
+  );
+}
+
+/** Mixed US+Canada (and no other foreign country) stays US-eligible. */
+function isUsCanadaMix(text: string): boolean {
+  const hasUs = hasExplicitUsCountry(text) || hasBareUsToken(text) || hasStrongUsOnly(text);
+  const hasCanada = /\bcanada\b/i.test(fold(text)) || hasCanadianProvinceAndCountry(text);
+  if (!hasUs || !hasCanada) return false;
+  if (hasWorldwide(text)) return false;
+  const withoutCanada = fold(text).replace(/\bcanada\b/gi, " ");
+  const countries = new RegExp(`\\b(${NON_US_COUNTRIES})\\b`, "i");
+  return !countries.test(withoutCanada);
+}
+
 function hasExplicitUsCountry(text: string): boolean {
   return /\b(united states(?: of america)?|u\.s\.a\.|u\.s\.|usa)\b/i.test(text);
 }
@@ -367,21 +442,17 @@ function hasAmbiguousUsStateAbbrev(text: string): boolean {
 function segmentUs(segment: string): "us" | "non_us" | "unknown" {
   const value = segment.trim();
   if (!value) return "unknown";
-  // Country / non-US place names (Colombia, Canada, Greece, worldwide, QC/ON/BC/AB, …)
-  // must win over USPS abbreviations like DC in "Bogota D.C. / DC / Colombia".
-  const foreign = hasNonUsSignal(value) || hasSafeForeignIso(value);
-  if (foreign) return "non_us";
-  if (
-    hasExplicitUsCountry(value) ||
-    hasUsStateName(value) ||
-    hasSafeUsStateAbbrev(value) ||
-    /\bremote\b[^.|]{0,24}\b(us|usa|united states)\b/i.test(value) ||
-    /(?:^|,\s*|\s|-|\/|\()\s*\bUS\b/.test(value) ||
-    /\bUS[- ]based\b/i.test(value)
-  ) {
-    return "us";
-  }
-  if (hasAmbiguousUsStateAbbrev(value)) return "us";
+  if (hasColombiaTrailingCo(value) || hasCanadianProvinceAndCountry(value)) return "non_us";
+  if (hasStrongUsOnly(value) || hasExplicitUsCountry(value) || isUsCanadaMix(value)) return "us";
+  // Bogotá / Toronto / Montréal stay non-US even when a USPS abbreviation is also present.
+  if (hasUnambiguousForeignCity(value)) return "non_us";
+  // Explicit United States / USA, or a US city + US state abbreviation, win over
+  // foreign city-name matches like Ontario, CA and Vancouver, WA.
+  if (hasUsCountryOrState(value) && !hasForeignCountry(value)) return "us";
+  // Foreign country names still win over USPS abbreviations like DC in
+  // "Bogota D.C. / DC / Colombia".
+  if (hasNonUsSignal(value) || hasSafeForeignIso(value) || hasForeignCountry(value)) return "non_us";
+  if (hasUsCountryOrState(value)) return "us";
   return "unknown";
 }
 
@@ -395,11 +466,14 @@ export function isWorldwideCountryList(text: string | null | undefined): boolean
   let us = 0;
   let foreign = 0;
   for (const part of parts) {
-    if (hasExplicitUsCountry(part) || /^(us|usa)$/i.test(part)) {
+    if (hasExplicitUsCountry(part) || /^(us|usa)$/i.test(part) || /^\(?us\)?$/i.test(part)) {
       us += 1;
       continue;
     }
-    if (hasNonUsSignal(part) || hasSafeForeignIso(part) || ISO_NON_US.has(part.toLowerCase())) foreign += 1;
+    // Count countries and unambiguous foreign cities, not US namesakes like Ontario / Vancouver.
+    if (hasForeignCountry(part) || hasUnambiguousForeignCity(part) || hasWorldwide(part) || hasSafeForeignIso(part) || ISO_NON_US.has(part.toLowerCase())) {
+      foreign += 1;
+    }
   }
   return foreign >= 2 && (us >= 1 || foreign >= 3);
 }
@@ -414,7 +488,10 @@ export function detectUsScope(input: {
   const rawPlace = decodeEntities([input.location, input.city, input.region].filter(Boolean).join(", "));
   // Long HN comment bodies sometimes land in locationRaw; only the location-like prefix counts.
   const place = rawPlace.length > 200 ? rawPlace.slice(0, 200) : rawPlace;
+  const description = (input.description ?? "").slice(0, 400);
+  if (hasStrongUsOnly(place) || hasStrongUsOnly(description)) return "us";
   if (isWorldwideCountryList(place)) return "non_us";
+  if (isUsCanadaMix(place)) return "us";
 
   const country = (input.country ?? "").trim().toLowerCase();
   const segments = place ? place.split(/\s*[|;]\s*/) : [];
@@ -423,15 +500,7 @@ export function detectUsScope(input: {
   if (labels.includes("non_us")) return "non_us";
   if (ISO_NON_US.has(country) || hasNonUsSignal(country)) return "non_us";
 
-  const description = (input.description ?? "").slice(0, 400);
-  if (
-    /\b(must be (?:located|based) in the (?:us|usa|united states)|united states only|us only|remote within the united states)\b/i.test(
-      description,
-    )
-  ) {
-    return "us";
-  }
-  if ((hasNonUsSignal(description) || hasSafeForeignIso(description)) && !hasExplicitUsCountry(description) && !hasUsStateName(description)) {
+  if ((hasNonUsSignal(description) || hasSafeForeignIso(description)) && !hasExplicitUsCountry(description) && !hasUsStateName(description) && !hasUsCity(description) && !hasBareUsToken(description)) {
     return "non_us";
   }
   if (country === "us" || country === "usa" || country === "united states" || country === "united states of america") {

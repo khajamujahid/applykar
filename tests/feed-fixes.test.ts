@@ -141,6 +141,41 @@ describe("F8 detectUsScope", () => {
     expect(detectUsScope({ location: "Fully Remote (US-only)", description: "We also have contractors in Canada and Europe." })).toBe("us");
     expect(detectUsScope({ location: "Birmingham | CO-Bogot&aacute;, AL" })).toBe("non_us");
   });
+
+  it("lets explicit United States or a US city+state win over foreign city-name matches", () => {
+    expect(detectUsScope({ location: "Ontario, CA" })).toBe("us");
+    expect(detectUsScope({ location: "Ontario, California, United States" })).toBe("us");
+    expect(detectUsScope({ location: "Ontario, CA / Ontario, California, United States" })).toBe("us");
+    expect(detectUsScope({ location: "Vancouver, WA, United States" })).toBe("us");
+    expect(detectUsScope({ location: "Vancouver, WA" })).toBe("us");
+    expect(detectUsScope({ location: "Los Angeles, CA" })).toBe("us");
+    expect(detectUsScope({ location: "Washington, DC" })).toBe("us");
+  });
+
+  it("keeps mixed US+Canada eligible and tags clear US HN locations as us", () => {
+    expect(detectUsScope({ location: "REMOTE (US, Canada)" })).toBe("us");
+    expect(detectUsScope({ location: "REMOTE (US/Canada)" })).toBe("us");
+    expect(detectUsScope({ location: "US/Canada only" })).toBe("us");
+    expect(detectUsScope({ location: "Remote (United States | Canada)" })).toBe("us");
+    expect(detectUsScope({ location: "Fully Remote (US-only)" })).toBe("us");
+    expect(detectUsScope({
+      location: "Fully Remote (US-only)",
+      description: "We also have contractors in Canada and Europe.",
+    })).toBe("us");
+    expect(detectUsScope({
+      location: "Northern Virginia / Washington DC Metro Area - HYBRID & ONSITE roles available - USA only. Candidates MUST be based in the United States",
+    })).toBe("us");
+    expect(detectUsScope({ location: "Seattle, On-Site" })).toBe("us");
+  });
+
+  it("treats trailing CO after a Colombian city+region as Colombia, and QC/ON/BC/AB + CA/CAN as Canada", () => {
+    expect(detectUsScope({ location: "Bogotá, CUN, CO" })).toBe("non_us");
+    expect(detectUsScope({ location: "Bogota, CUN, CO" })).toBe("non_us");
+    expect(detectUsScope({ location: "VILLE DE QUEBEC, QC, CAN" })).toBe("non_us");
+    expect(detectUsScope({ location: "Blainville, QC, CA" })).toBe("non_us");
+    expect(detectUsScope({ location: "Montréal, QC" })).toBe("non_us");
+    expect(detectUsScope({ location: "Denver, CO" })).toBe("us");
+  });
 });
 
 describe("F12 workplace and keepUs", () => {
@@ -162,6 +197,12 @@ describe("F12 workplace and keepUs", () => {
     expect(keepUsJob({ usScope: "us", workplace: "remote", locationRaw: "Athens, Greece / REMOTE", title: "Engineer" })).toBe(false);
     expect(keepUsJob({ usScope: "us", workplace: "remote", locationRaw: "REMOTE (Brazil)", title: "Engineer" })).toBe(false);
     expect(keepUsJob({ usScope: "us", workplace: "remote", locationRaw: "REMOTE worldwide", title: "Engineer" })).toBe(false);
+    expect(keepUsJob({ usScope: "non_us", workplace: "remote", locationRaw: "Ontario, California, United States", title: "Warehouse" })).toBe(true);
+    expect(keepUsJob({ usScope: "non_us", workplace: "onsite", locationRaw: "Vancouver, WA, United States", title: "Manager" })).toBe(true);
+    expect(keepUsJob({ usScope: "non_us", workplace: "remote", locationRaw: "REMOTE (US, Canada)", title: "Engineer" })).toBe(true);
+    expect(keepUsJob({ usScope: "unknown", workplace: "remote", locationRaw: "Montréal, QC", title: "Senior Software Engineer" })).toBe(false);
+    expect(keepUsJob({ usScope: "us", workplace: "unknown", locationRaw: "Bogotá, CUN, CO", title: "Auxiliar de Producción" })).toBe(false);
+    expect(keepUsJob({ usScope: "us", workplace: "unknown", locationRaw: "Blainville, QC, CA", title: "Payroll Specialist" })).toBe(false);
   });
 });
 

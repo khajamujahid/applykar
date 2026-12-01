@@ -75,7 +75,7 @@ export function profileRankStamp(profile: Pick<
  */
 export function feedRankCacheKey(profileId: string, stamp: string, filters: JobFilters): string {
   return JSON.stringify({
-    v: 2,
+    v: 3,
     profileId,
     stamp,
     tab: filters.tab ?? "recommended",
