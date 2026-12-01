@@ -200,7 +200,7 @@ export function JobsView({
             <span className="font-medium text-primary">{newSinceVisit.toLocaleString("en-US")} new since last visit</span>
           </p>
         </div>
-        <div ref={listRef} className="scroll-thin min-h-0 flex-1 space-y-2.5 overflow-y-auto px-5 py-4">
+        <div ref={listRef} className="scroll-thin min-h-0 flex-1 space-y-2.5 overflow-y-auto px-5 pb-24 pt-4 lg:pb-4">
           {visibleJobs.length === 0 ? (
             <div className="rounded-xl border border-dashed border-border bg-white p-10 text-center text-muted-foreground">No jobs match these filters. Try a longer date range.</div>
           ) : null}

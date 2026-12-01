@@ -56,7 +56,7 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
             </div>
           ))}
         </div>
-        <nav className="mt-6 flex gap-1 overflow-x-auto border-b border-border">
+        <nav className="mt-6 flex flex-wrap gap-x-1 border-b border-border">
           {TABS.map((t) => (
             <Link
               key={t.key}
