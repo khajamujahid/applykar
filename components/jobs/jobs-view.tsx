@@ -51,6 +51,7 @@ export function useApply(initial: Record<string, CardStatus>) {
 export function JobsView({
   jobs,
   total,
+  totalCapped,
   newSinceVisit,
   filters,
   selectedId,
@@ -59,6 +60,7 @@ export function JobsView({
 }: {
   jobs: ScoredJob[];
   total: number;
+  totalCapped?: boolean;
   newSinceVisit: number;
   filters: JobFilters;
   selectedId: string | null;
@@ -160,7 +162,7 @@ export function JobsView({
             {pending ? <Loader2 className="size-4 animate-spin text-primary" /> : null}
           </div>
           <p className="text-[13px] text-muted-foreground">
-            <span className="font-semibold text-foreground">Jobs</span> · {total.toLocaleString("en-US")} results ·{" "}
+            <span className="font-semibold text-foreground">Jobs</span> · {total.toLocaleString("en-US")}{totalCapped ? "+" : ""} results ·{" "}
             <span className="font-medium text-primary">{newSinceVisit.toLocaleString("en-US")} new since last visit</span>
           </p>
         </div>

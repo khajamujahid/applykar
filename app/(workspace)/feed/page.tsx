@@ -18,6 +18,7 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
     <JobsView
       jobs={result.jobs}
       total={result.total}
+      totalCapped={result.totalCapped}
       newSinceVisit={result.newSinceVisit}
       filters={filters}
       selectedId={selected}

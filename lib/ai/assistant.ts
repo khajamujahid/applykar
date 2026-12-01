@@ -86,7 +86,7 @@ async function rulesReply(profile: ProfileRecord, text: string, note?: string): 
   const label = [intent.args.query, intent.args.remote ? "remote" : "", intent.args.minSalary ? `$${intent.args.minSalary / 1000}k+` : ""].filter(Boolean).join(", ");
   return {
     reply: result.total
-      ? `Found ${result.total.toLocaleString()} ${label ? `${label} ` : ""}jobs. ${intent.kind === "best" ? "Here are your highest matches:" : "Top matches:"}`
+      ? `Found ${result.total.toLocaleString()}${result.totalCapped ? "+" : ""} ${label ? `${label} ` : ""}jobs. ${intent.kind === "best" ? "Here are your highest matches:" : "Top matches:"}`
       : "No jobs match that yet. Try a broader title or a longer date range.",
     jobs: result.jobs.slice(0, 5).map(brief),
     navigate: `/feed${filtersToQuery({ ...filters, limit: undefined })}`,

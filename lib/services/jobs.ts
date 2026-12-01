@@ -1,4 +1,4 @@
-import { and, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, eq, ilike, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { JobFilters, JobSource, ProfileRecord, ScoredJob, Seniority, Workplace } from "@/lib/domain";
 import { formatSalary } from "@/lib/domain";
 import { getDb } from "@/lib/db/client";
@@ -134,7 +134,10 @@ function selection(profileId: string) {
   };
 }
 
-export type JobSearchResult = { jobs: ScoredJob[]; total: number; newSinceVisit: number };
+export type JobSearchResult = { jobs: ScoredJob[]; total: number; newSinceVisit: number; totalCapped?: boolean };
+
+/** The feed shows "10,000+" past this; counting further means scanning the whole jobs heap on every feed load. */
+export const FEED_COUNT_CAP = 10_000;
 
 /** Hours window for the feed: explicit filter, else the 7-day retention window. */
 function windowHours(filters: JobFilters): number {
@@ -145,11 +148,8 @@ export async function searchJobs(profileId: string, filters: JobFilters = {}, op
   const seenSince = options.since ?? (options.sinceFallbackHours ? new Date(Date.now() - options.sinceFallbackHours * 3_600_000) : null);
   const profile = await getProfile(profileId);
   if (!profile) return { jobs: [], total: 0, newSinceVisit: 0 };
-  const where = [
-    isNull(jobs.staleAt),
-    isNull(jobs.duplicateOf),
-    or(isNull(jobStates.hidden), eq(jobStates.hidden, false)),
-  ];
+  const notHidden = or(isNull(jobStates.hidden), eq(jobStates.hidden, false));
+  const where = [isNull(jobs.staleAt), isNull(jobs.duplicateOf), notHidden];
   if (filters.savedOnly) where.push(eq(jobStates.saved, true));
   if (filters.q) {
     const clean = filters.q.replace(/[%_]/g, "").trim();
@@ -188,15 +188,7 @@ export async function searchJobs(profileId: string, filters: JobFilters = {}, op
       .where(and(...where))
       .orderBy(sql`${jobs.postedAt} DESC NULLS LAST`)
       .limit(Math.max(600, (filters.limit ?? 60) * 4)),
-    db
-      .select({
-        total: sql<number>`count(*)::int`,
-        fresh: seenSince ? sql<number>`count(*) FILTER (WHERE ${jobs.firstSeenAt} > ${seenSince})::int` : sql<number>`0`,
-      })
-      .from(jobs)
-      .leftJoin(jobStates, and(eq(jobStates.jobId, jobs.id), eq(jobStates.profileId, profileId)))
-      .leftJoin(applications, and(eq(applications.jobId, jobs.id), eq(applications.profileId, profileId)))
-      .where(and(...where)),
+    countFeed(profileId, where, notHidden, seenSince, filters.savedOnly || tab === "liked" || tab === "applied"),
   ]);
   const scored = rows
     .map((row) => toScored(row as JobRow, profile, false))
@@ -206,7 +198,45 @@ export async function searchJobs(profileId: string, filters: JobFilters = {}, op
         ? (b.postedAt ?? "").localeCompare(a.postedAt ?? "") || b.score - a.score
         : b.score - a.score || (b.postedAt ?? "").localeCompare(a.postedAt ?? ""),
     );
-  return { jobs: scored.slice(0, filters.limit ?? 60), total: Number(counts[0]?.total ?? scored.length), newSinceVisit: Number(counts[0]?.fresh ?? 0) };
+  return { jobs: scored.slice(0, filters.limit ?? 60), total: counts.total, newSinceVisit: counts.fresh, totalCapped: counts.capped };
+}
+
+/**
+ * Feed total without the per-profile joins: jobs only (hidden ones excluded by an anti-join on the small job_states
+ * table), walked in posted_at order on the partial active index and capped at FEED_COUNT_CAP, so it never seq-scans the
+ * jobs heap. Tabs that filter on saved/applied state keep the joined count (those sets are small).
+ */
+async function countFeed(
+  profileId: string,
+  where: (SQL | undefined)[],
+  notHidden: SQL | undefined,
+  seenSince: Date | null,
+  needsJoins: boolean | undefined,
+): Promise<{ total: number; fresh: number; capped: boolean }> {
+  const db = getDb();
+  const fresh = seenSince ? sql<number>`count(*) FILTER (WHERE ${jobs.firstSeenAt} > ${seenSince})::int` : sql<number>`0`;
+  if (needsJoins) {
+    const rows = await db
+      .select({ total: sql<number>`count(*)::int`, fresh })
+      .from(jobs)
+      .leftJoin(jobStates, and(eq(jobStates.jobId, jobs.id), eq(jobStates.profileId, profileId)))
+      .leftJoin(applications, and(eq(applications.jobId, jobs.id), eq(applications.profileId, profileId)))
+      .where(and(...where));
+    return { total: Number(rows[0]?.total ?? 0), fresh: Number(rows[0]?.fresh ?? 0), capped: false };
+  }
+  const jobOnly = where.filter((w) => w !== notHidden);
+  const hidden = sql`NOT EXISTS (SELECT 1 FROM job_states hs WHERE hs.job_id = ${jobs.id} AND hs.profile_id = ${profileId}::uuid AND hs.hidden)`;
+  const capped = db
+    .select({ firstSeenAt: jobs.firstSeenAt })
+    .from(jobs)
+    .where(and(...jobOnly, hidden))
+    .orderBy(sql`${jobs.postedAt} DESC NULLS LAST`)
+    .limit(FEED_COUNT_CAP + 1)
+    .as("capped");
+  const freshCapped = seenSince ? sql<number>`count(*) FILTER (WHERE ${capped.firstSeenAt} > ${seenSince})::int` : sql<number>`0`;
+  const rows = await db.select({ total: sql<number>`count(*)::int`, fresh: freshCapped }).from(capped);
+  const total = Number(rows[0]?.total ?? 0);
+  return { total: Math.min(total, FEED_COUNT_CAP), fresh: Number(rows[0]?.fresh ?? 0), capped: total > FEED_COUNT_CAP };
 }
 
 export async function getJob(profileId: string, jobId: string): Promise<ScoredJob | null> {
