@@ -3,6 +3,16 @@ import type { JobFilters, JobSource, ProfileRecord, ScoredJob, Seniority, Workpl
 import { formatSalary } from "@/lib/domain";
 import { hardFilterWhere } from "@/lib/feed/hard-filters";
 import { feedFetchLimit, feedPageSize, visibleFeedTotal } from "@/lib/feed/pagination";
+import {
+  cardPrefetchIds,
+  feedRankCacheKey,
+  invalidateFeedRank,
+  isRecommendedRankCacheable,
+  mergeRankedCards,
+  profileRankStamp,
+  withFeedRankCache,
+  type RankedFeed,
+} from "@/lib/feed/rank-cache";
 import { getDb } from "@/lib/db/client";
 import { applications, jobStates, jobs } from "@/lib/db/schema";
 import { jobTypeOf, matchesListing } from "@/lib/feed/listing";
@@ -139,6 +149,69 @@ function listSelection(profileId: string) {
   return selection(profileId);
 }
 
+/** Columns needed to score, hard-filter, and listing-filter a job. URLs and application state stay off this path. */
+function scoreSelection() {
+  return {
+    id: jobs.id,
+    title: jobs.title,
+    companyName: jobs.companyName,
+    source: jobs.source,
+    locationRaw: jobs.locationRaw,
+    city: jobs.city,
+    region: jobs.region,
+    workplace: jobs.workplace,
+    seniority: jobs.seniority,
+    usScope: jobs.usScope,
+    yoeMin: jobs.yoeMin,
+    salaryMin: jobs.salaryMin,
+    salaryMax: jobs.salaryMax,
+    salaryInterval: jobs.salaryInterval,
+    w2Only: jobs.w2Only,
+    c2cFriendly: jobs.c2cFriendly,
+    noSponsorship: jobs.noSponsorship,
+    skillTags: jobs.skillTags,
+    postedAt: jobs.postedAt,
+    firstSeenAt: jobs.firstSeenAt,
+  };
+}
+
+type ScoreRow = {
+  id: string;
+  title: string;
+  companyName: string;
+  source: JobSource;
+  locationRaw: string | null;
+  city: string | null;
+  region: string | null;
+  workplace: Workplace;
+  seniority: string;
+  usScope: "us" | "non_us" | "unknown";
+  yoeMin: number | null;
+  salaryMin: number | null;
+  salaryMax: number | null;
+  salaryInterval: "year" | "hour" | null;
+  w2Only: boolean;
+  c2cFriendly: boolean;
+  noSponsorship: boolean;
+  skillTags: string[];
+  postedAt: Date | null;
+  firstSeenAt?: Date | null;
+};
+
+function scoreRowAsJob(row: ScoreRow): JobRow {
+  return {
+    ...row,
+    skillTags: row.skillTags ?? [],
+    applyUrl: "",
+    sourceUrl: null,
+    saved: false,
+    hidden: false,
+    applicationId: null,
+    applicationStatus: null,
+    similarity: null,
+  };
+}
+
 function detailSelection(profileId: string) {
   return {
     ...selection(profileId),
@@ -200,37 +273,74 @@ export async function searchJobs(profileId: string, filters: JobFilters = {}, op
   }
   const where = [...jobWhere, ...stateWhere];
   const db = getDb();
-  const base = () =>
-    db
-      .select(listSelection(profileId))
-      .from(jobs)
-      .leftJoin(jobStates, and(eq(jobStates.jobId, jobs.id), eq(jobStates.profileId, profileId)))
-      .leftJoin(applications, and(eq(applications.jobId, jobs.id), eq(applications.profileId, profileId)));
   const pageSize = feedPageSize(filters.limit);
   const fetchLimit = feedFetchLimit(pageSize, tab);
-  const [rows, counts] = await Promise.all([
-    base()
-      .where(and(...where))
-      .orderBy(tab === "recommended" && !filters.q && !filters.savedOnly ? sql`${jobs.postedAt} DESC` : sql`${jobs.postedAt} DESC NULLS LAST`)
-      .limit(fetchLimit),
-    countFeed(profileId, where, notHidden, seenSince, filters.savedOnly || tab === "liked" || tab === "applied", tab === "recommended" && !filters.q && !filters.savedOnly),
-  ]);
-  const scored = rows
-    .map((row) => toScored(row as JobRow, profile, false))
-    .filter((job) => (tab === "applied" ? true : passesHardFilters(job, profile, filters) && matchesListing(job, filters)))
-    .sort((a, b) =>
-      tab === "newest"
-        ? (b.postedAt ?? "").localeCompare(a.postedAt ?? "") || b.score - a.score
-        : b.score - a.score || (b.postedAt ?? "").localeCompare(a.postedAt ?? ""),
-    );
+  const needsJoins = Boolean(filters.savedOnly || tab === "liked" || tab === "applied");
+  const indexOrdered = tab === "recommended" && !filters.q && !filters.savedOnly;
+  const hiddenAntiJoin = sql`NOT EXISTS (SELECT 1 FROM job_states hs WHERE hs.job_id = ${jobs.id} AND hs.profile_id = ${profileId}::uuid AND hs.hidden)`;
+  const scoreWhere = needsJoins ? where : [...jobWhere, hiddenAntiJoin];
+  const orderBy = indexOrdered ? sql`${jobs.postedAt} DESC` : sql`${jobs.postedAt} DESC NULLS LAST`;
+
+  const computeRank = async (): Promise<RankedFeed> => {
+    const [rows, counts] = await Promise.all([
+      (needsJoins
+        ? db
+            .select(scoreSelection())
+            .from(jobs)
+            .leftJoin(jobStates, and(eq(jobStates.jobId, jobs.id), eq(jobStates.profileId, profileId)))
+            .leftJoin(applications, and(eq(applications.jobId, jobs.id), eq(applications.profileId, profileId)))
+            .where(and(...scoreWhere))
+            .orderBy(orderBy)
+            .limit(fetchLimit)
+        : db.select(scoreSelection()).from(jobs).where(and(...scoreWhere)).orderBy(orderBy).limit(fetchLimit)),
+      countFeed(profileId, where, notHidden, seenSince, needsJoins, indexOrdered),
+    ]);
+    const scored = rows
+      .map((row) => toScored(scoreRowAsJob(row as ScoreRow), profile, false))
+      .filter((job) => (tab === "applied" ? true : passesHardFilters(job, profile, filters) && matchesListing(job, filters)))
+      .sort((a, b) =>
+        tab === "newest"
+          ? (b.postedAt ?? "").localeCompare(a.postedAt ?? "") || b.score - a.score
+          : b.score - a.score || (b.postedAt ?? "").localeCompare(a.postedAt ?? ""),
+      );
+    return {
+      ids: scored.map((job) => job.id),
+      fetched: rows.length,
+      fetchLimit,
+      afterFilters: scored.length,
+      sqlCount: counts.total,
+      sqlCapped: Boolean(counts.capped),
+      fresh: counts.fresh,
+      computedAt: Date.now(),
+    };
+  };
+
+  const ranked = isRecommendedRankCacheable(filters)
+    ? await withFeedRankCache(feedRankCacheKey(profileId, profileRankStamp(profile), filters), [`feed-rank-${profileId}`], computeRank)
+    : await computeRank();
+
+  const cardIds = cardPrefetchIds(ranked.ids, pageSize);
+  const cardRows = cardIds.length
+    ? await db
+        .select(listSelection(profileId))
+        .from(jobs)
+        .leftJoin(jobStates, and(eq(jobStates.jobId, jobs.id), eq(jobStates.profileId, profileId)))
+        .leftJoin(applications, and(eq(applications.jobId, jobs.id), eq(applications.profileId, profileId)))
+        .where(and(inArray(jobs.id, cardIds), isNull(jobs.staleAt), isNull(jobs.duplicateOf), or(isNull(jobStates.hidden), eq(jobStates.hidden, false))))
+    : [];
+  const cards = mergeRankedCards(
+    ranked.ids,
+    cardRows.map((row) => toScored(row as JobRow, profile, false)),
+    pageSize,
+  );
   const reconciled = visibleFeedTotal({
-    sqlCount: counts.total,
-    sqlCapped: counts.capped,
-    fetched: rows.length,
-    fetchLimit,
-    afterFilters: scored.length,
+    sqlCount: ranked.sqlCount,
+    sqlCapped: ranked.sqlCapped,
+    fetched: ranked.fetched,
+    fetchLimit: ranked.fetchLimit,
+    afterFilters: ranked.afterFilters,
   });
-  return { jobs: scored.slice(0, pageSize), total: reconciled.total, newSinceVisit: counts.fresh, totalCapped: reconciled.capped };
+  return { jobs: cards, total: reconciled.total, newSinceVisit: ranked.fresh, totalCapped: reconciled.capped };
 }
 
 /**
@@ -312,6 +422,7 @@ export async function hideJob(profileId: string, jobId: string, hidden = true): 
     .where(and(eq(jobStates.profileId, profileId), eq(jobStates.jobId, jobId)))
     .limit(1);
   await upsertState(profileId, jobId, hidden ? false : (current[0]?.saved ?? false), hidden);
+  invalidateFeedRank(profileId);
 }
 
 export async function listSaved(profileId: string): Promise<ScoredJob[]> {

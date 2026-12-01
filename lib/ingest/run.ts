@@ -6,6 +6,7 @@ import { getDb } from "@/lib/db/client";
 import { companies, ingestRuns, jobs } from "@/lib/db/schema";
 import { applyUrlKey, dedupeKey, markDuplicates } from "@/lib/dedupe";
 import { enrichJob } from "@/lib/enrich/rules";
+import { invalidateFeedRank } from "@/lib/feed/rank-cache";
 import { isTitleRelevant, keepUsJob, withinRetainDays } from "@/lib/feed/relevance";
 import { maybeLlmEnrich } from "@/lib/enrich/llm";
 import { getAiProvider } from "@/lib/ai/provider";
@@ -318,6 +319,7 @@ export async function ingestBatch(options: IngestOptions = {}): Promise<IngestSt
     }
   }
 
+  if (stats.added || stats.updated || stats.staled) invalidateFeedRank();
   return stats;
 }
 

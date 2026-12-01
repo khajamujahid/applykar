@@ -4,6 +4,19 @@ import { detectUsScope, detectWorkplace, parseSalary } from "@/lib/enrich/rules"
 import { isTitleRelevant, keepUsJob, titleRelevantPredicate } from "@/lib/feed/relevance";
 import { hardFilterWhere } from "@/lib/feed/hard-filters";
 import { FEED_PAGE_SIZE, FEED_SCORE_WINDOW, feedFetchLimit, feedPageSize, nextFeedLimit, shouldShowMore, visibleFeedTotal } from "@/lib/feed/pagination";
+import {
+  FEED_CARD_BACKFILL,
+  FEED_RANK_TTL_MS,
+  cardPrefetchIds,
+  clearFeedRankMemory,
+  feedRankCacheKey,
+  getCachedRank,
+  isRecommendedRankCacheable,
+  mergeRankedCards,
+  profileRankStamp,
+  setCachedRank,
+  type RankedFeed,
+} from "@/lib/feed/rank-cache";
 import { salaryAdjustment, scoreJob } from "@/lib/fit/score";
 import { defaultProfile } from "@/lib/profile/defaults";
 import type { ProfileRecord, ScoredJob, Seniority } from "@/lib/domain";
@@ -237,6 +250,72 @@ describe("BUG-15 feed count matches showable cards", () => {
     const listing = visibleFeedTotal({ sqlCount: 200, fetched: 200, fetchLimit: 280, afterFilters: 180 });
     expect(listing.total).toBe(180);
     expect(shouldShowMore(180, 200, listing.total)).toBe(false);
+  });
+});
+
+describe("feed rank cache and two-phase card merge", () => {
+  const sample = (ids: string[]): RankedFeed => ({
+    ids,
+    fetched: ids.length,
+    fetchLimit: 4000,
+    afterFilters: ids.length,
+    sqlCount: 6391,
+    sqlCapped: false,
+    fresh: 3,
+    computedAt: 1,
+  });
+
+  it("keeps the same ranked-id key when only the page limit changes (Show more)", () => {
+    const stamp = profileRankStamp(profile);
+    const first = feedRankCacheKey(profile.id, stamp, { tab: "recommended" });
+    const more = feedRankCacheKey(profile.id, stamp, { tab: "recommended", limit: 160 });
+    const end = feedRankCacheKey(profile.id, stamp, { tab: "recommended", limit: 6725 });
+    expect(first).toBe(more);
+    expect(first).toBe(end);
+    expect(isRecommendedRankCacheable({ tab: "recommended" })).toBe(true);
+    expect(isRecommendedRankCacheable({ tab: "newest" })).toBe(false);
+    expect(isRecommendedRankCacheable({ savedOnly: true })).toBe(false);
+  });
+
+  it("busts the key when profile skills or a listing filter change, not when array order changes", () => {
+    const a = feedRankCacheKey(profile.id, profileRankStamp(profile), { workplace: ["remote", "hybrid"] });
+    const b = feedRankCacheKey(profile.id, profileRankStamp(profile), { workplace: ["hybrid", "remote"] });
+    expect(a).toBe(b);
+    const shifted = feedRankCacheKey(profile.id, profileRankStamp({ ...profile, skills: [...profile.skills, "Rust"] }), { workplace: ["remote", "hybrid"] });
+    expect(shifted).not.toBe(a);
+    const filtered = feedRankCacheKey(profile.id, profileRankStamp(profile), { workplace: ["remote"] });
+    expect(filtered).not.toBe(a);
+  });
+
+  it("caches a ranked list for about 5 minutes and drops it after expiry or invalidation", () => {
+    clearFeedRankMemory();
+    const key = feedRankCacheKey(profile.id, profileRankStamp(profile), {});
+    const value = sample(["a", "b", "c"]);
+    const t0 = 1_000_000;
+    setCachedRank(key, value, t0);
+    expect(getCachedRank(key, t0 + 1_000)?.ids).toEqual(["a", "b", "c"]);
+    expect(getCachedRank(key, t0 + FEED_RANK_TTL_MS - 1)?.ids).toEqual(["a", "b", "c"]);
+    expect(getCachedRank(key, t0 + FEED_RANK_TTL_MS)?.ids).toBeUndefined();
+    setCachedRank(key, value, t0);
+    clearFeedRankMemory(profile.id);
+    expect(getCachedRank(key, t0 + 1)).toBeNull();
+  });
+
+  it("hydrates a page of cards in ranked order, skips missing (hidden) ids, and backfills", () => {
+    const ids = ["top", "hidden", "kept", "later", "tail"];
+    const cards = [{ id: "kept", title: "Python Engineer" }, { id: "later", title: "Data Engineer" }, { id: "top", title: "ML Engineer" }];
+    expect(mergeRankedCards(ids, cards, 2)).toEqual([
+      { id: "top", title: "ML Engineer" },
+      { id: "kept", title: "Python Engineer" },
+    ]);
+    expect(mergeRankedCards(ids, cards, 3).map((c) => c.id)).toEqual(["top", "kept", "later"]);
+    expect(cardPrefetchIds(ids, 2, 2)).toEqual(["top", "hidden", "kept", "later"]);
+    expect(cardPrefetchIds(ids, 2).length).toBe(Math.min(ids.length, 2 + FEED_CARD_BACKFILL));
+    // Mid-feed count is unchanged when the SQL window is not exhausted.
+    const mid = visibleFeedTotal({ sqlCount: 6391, fetched: 4000, fetchLimit: 4000, afterFilters: 4000 });
+    expect(mid).toEqual({ total: 6391, capped: false });
+    expect(shouldShowMore(80, 80, mid.total, mid.capped)).toBe(true);
+    expect(shouldShowMore(160, 160, mid.total, mid.capped)).toBe(true);
   });
 });
 

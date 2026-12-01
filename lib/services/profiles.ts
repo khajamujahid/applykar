@@ -1,6 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { SENIORITIES, type AnswerRecord, type ProfileInput, type ProfileRecord, type Seniority } from "@/lib/domain";
 import { getDb } from "@/lib/db/client";
+import { invalidateFeedRank } from "@/lib/feed/rank-cache";
 import { ownerSettings, profiles, standardAnswers } from "@/lib/db/schema";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { applicationAddress } from "@/lib/inbox/extract";
@@ -199,6 +200,7 @@ export async function updateProfile(id: string, patch: Partial<ProfileInput>): P
     .returning();
   const row = rows[0];
   if (!row) throw new Error("Profile not found");
+  invalidateFeedRank(id);
   return toProfile(row, patch.email ?? "");
 }
 
