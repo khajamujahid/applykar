@@ -452,7 +452,13 @@ function segmentUs(segment: string): "us" | "non_us" | "unknown" {
   if (!value) return "unknown";
   if (hasColombiaTrailingCo(value) || hasCanadianProvinceAndCountry(value)) return "non_us";
   if (hasStrongUsOnly(value) || hasExplicitUsCountry(value) || isUsCanadaMix(value)) return "us";
-  // Bogotá / Toronto / Montréal stay non-US even when a USPS abbreviation is also present.
+  // A US state *name* or unambiguous abbreviation (Geneva, NY; Amsterdam, New York)
+  // wins over a foreign city-name match. Ambiguous abbrevs (DE, CA, CO) do not, so
+  // "Berlin, DE | Germany" stays non_us. Foreign countries (Colombia + DC) still win later.
+  if ((hasUsStateName(value) || hasSafeUsStateAbbrev(value)) && !hasForeignCountry(value) && !hasColombiaTrailingCo(value) && !hasCanadianProvinceAndCountry(value)) {
+    return "us";
+  }
+  // Bogotá / Toronto / Montréal stay non-US when no US state is present.
   if (hasUnambiguousForeignCity(value)) return "non_us";
   // Explicit United States / USA, or a US city + US state abbreviation, win over
   // foreign city-name matches like Ontario, CA and Vancouver, WA.
