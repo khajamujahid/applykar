@@ -31,7 +31,7 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   if (/country of (your )?birth|place of birth|birth ?country|countries (of which|where) you (are|hold) (a )?citizen|list (all )?(of )?(your )?(countries of )?citizenships?|all countries .{0,30}citizen/i.test(q)) return { leave: true, reason: "birth country / citizenship details" };
 
   // B6/B7: signatures and the date that goes with them are his to sign.
-  if (/signature|\be-?sign\b|sign (here|below)|sign your name|electronically sign|today'?s date/i.test(q)) return { leave: true, reason: "signature" };
+  if (/signature|\be-?sign\b|sign (here|below)|sign your name|electronically sign/i.test(q) || (/today['’]?s date/i.test(q) && !/\?/.test(q))) return { leave: true, reason: "signature" };
   if (/background (check|screen|investigation)/i.test(q) && /authori[sz]|agree|consent|acknowledg|permission/i.test(q)) return { leave: true, reason: "background check consent" };
   // #32: HCP / prescriber transfer-of-value tracking (Abbott etc.): he is a software engineer, not a clinician.
   if (/health ?care professionals?|\bHCPs?\b|licensed prescriber|transfers? of value/i.test(q) && /physician|prescriber|none of the above/i.test(`${q} ${opts.join(" ")}`)) {

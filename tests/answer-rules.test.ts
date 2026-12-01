@@ -197,3 +197,11 @@ describe("Workday GE/NGC (#6/#11)", () => {
     expect(ruleAnswer("Government Civilian Start Date", [], () => null)).toEqual({ skip: true });
   });
 });
+
+describe("NGC competitor question mentioning today's date (#7)", () => {
+  it("answers No instead of a date or signature leave", async () => {
+    const { ruleAnswer } = await import("../lib/profile/rules");
+    const q = "1. In the past three years from today’s date, have you been employed by a private sector organization/company & personally participated in a bid, proposal, capture, or competition for any program(s) in which Northrop Grumman may be/has been a competitor?";
+    expect(ruleAnswer(q, ["Yes", "No"], () => null)).toEqual({ value: "No" });
+  });
+});

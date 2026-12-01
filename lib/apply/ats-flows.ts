@@ -190,7 +190,8 @@ function workdayValue(field: WorkdayField, request: ApplyRequest): string | null
           const match = value.match(/\$?\s*(\d{2,3}(?:,\d{3})+|\d{4,6})/);
           if (match) return match[1].replace(/,/g, "");
         }
-        if (!/birth|dob|of birth|government|civilian|military|federal|previous|prior/i.test(field.label) && /date/i.test(field.label) && /start|available|begin|signature|signed|today/i.test(field.label) && !/^\d{2}\/\d{2}\/\d{4}$/.test(value)) {
+        // Date boxes only: "In the past three years from today's date, have you…?" is a Yes/No question (#7 NGC).
+        if (field.label.length < 90 && !/\?/.test(field.label) && !/^(yes|no)$/i.test(value) && !/birth|dob|of birth|government|civilian|military|federal|previous|prior/i.test(field.label) && /date/i.test(field.label) && /start|available|begin|signature|signed|today/i.test(field.label) && !/^\d{2}\/\d{2}\/\d{4}$/.test(value)) {
           const now = new Date();
           return `${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}/${now.getFullYear()}`;
         }
@@ -267,7 +268,10 @@ async function fillWorkdayField(page: Page, field: WorkdayField, value: string):
     // #32: letter-only lists ("A","B","C") whose meaning is in the question text, e.g. "(C) None of the above".
     const letter = texts.length && texts.every((t) => /^[A-Z]$/i.test(t)) ? new RegExp(`\\(([A-Z])\\)\\s*${value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i").exec(field.label)?.[1] : undefined;
     const pick = (letter && texts.find((t) => t.toUpperCase() === letter.toUpperCase())) ?? matchOption(value, texts) ?? synonyms.find((s) => texts.some((t) => t.toLowerCase() === s.toLowerCase())) ?? value;
-    const option = (letter ? options.filter({ hasText: new RegExp(`^\\s*${pick}\\s*$`) }) : options.filter({ hasText: pick })).first();
+    // Exact text first: a substring match for "No" also hit "Yes, and I do not have an NDA" (NGC).
+    const esc = String(pick).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const exact = options.filter({ hasText: new RegExp(`^\\s*${esc}\\s*$`, letter ? "" : "i") });
+    const option = (letter || (await exact.count().catch(() => 0)) > 0 ? exact : options.filter({ hasText: pick })).first();
     if (process.env.APPLY_DEBUG) console.log("wd pick", JSON.stringify(pick), await option.isVisible().catch(() => "err"));
     if (!(await option.isVisible({ timeout: 3000 }).catch(() => false))) {
       await page.keyboard.press("Escape");

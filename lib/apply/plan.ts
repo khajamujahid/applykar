@@ -105,7 +105,8 @@ export function planForm(questions: FormQuestion[], answers: AnswerRecord[], app
       continue;
     }
     // Calendar "today's date" fields (not legal signature boxes) take today's date.
-    if (/today['’]?s date|^date \(mm\/dd\/yyyy\)/i.test(label) && !/birth|start date|available|end date|graduation|signature/i.test(label)) {
+    // Not questions that merely mention it ("In the past three years from today's date, have you…?", NGC #7).
+    if (label.length < 80 && !/\?/.test(label) && /today['’]?s date|^date \(mm\/dd\/yyyy\)/i.test(label) && !/birth|start date|available|end date|graduation|signature/i.test(label)) {
       const now = new Date();
       const value = `${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}/${now.getFullYear()}`;
       planned.push({ id: question.id, label, value, kind: "text" });
