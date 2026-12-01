@@ -31,6 +31,7 @@ jobs:
       - name: Apply queued jobs
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          APP_ENCRYPTION_KEY: ${{ secrets.APP_ENCRYPTION_KEY }}
           ALLOWED_EMAILS: khajamujahiddin@gmail.com
           APPLY_SUBMIT: "1"
           APPLY_CONCURRENCY: "2"

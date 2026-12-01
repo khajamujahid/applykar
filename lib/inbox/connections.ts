@@ -1,6 +1,13 @@
 import { and, eq, sql } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import { mailConnections } from "@/lib/db/schema";
+import { decryptSecret, encryptSecret } from "@/lib/crypto";
+
+type Row = typeof mailConnections.$inferSelect;
+/** Secrets are encrypted at rest; callers get plaintext. */
+function open(row: Row): Row {
+  return { ...row, refreshToken: decryptSecret(row.refreshToken), accessToken: decryptSecret(row.accessToken), imapPassword: decryptSecret(row.imapPassword) };
+}
 
 export async function saveGmailConnection(input: {
   email: string | null;
@@ -14,16 +21,16 @@ export async function saveGmailConnection(input: {
       id: input.email ? `gmail:${input.email.toLowerCase()}` : "gmail",
       provider: "gmail",
       email: input.email,
-      refreshToken: input.refreshToken,
-      accessToken: input.accessToken,
+      refreshToken: encryptSecret(input.refreshToken),
+      accessToken: encryptSecret(input.accessToken),
       expiresAt: input.expiresAt,
     })
     .onConflictDoUpdate({
       target: mailConnections.id,
       set: {
         email: input.email,
-        refreshToken: input.refreshToken,
-        accessToken: input.accessToken,
+        refreshToken: encryptSecret(input.refreshToken),
+        accessToken: encryptSecret(input.accessToken),
         expiresAt: input.expiresAt,
         updatedAt: new Date(),
       },
@@ -32,7 +39,7 @@ export async function saveGmailConnection(input: {
 
 /** All connected Gmail inboxes (any Gmail account, independent of the sign-in email). */
 export async function getGmailConnections() {
-  return getDb().select().from(mailConnections).where(eq(mailConnections.provider, "gmail"));
+  return (await getDb().select().from(mailConnections).where(eq(mailConnections.provider, "gmail"))).map(open);
 }
 
 export async function getGmailConnection() {
@@ -41,7 +48,7 @@ export async function getGmailConnection() {
 }
 
 export async function listConnections() {
-  return getDb().select().from(mailConnections).orderBy(mailConnections.createdAt);
+  return (await getDb().select().from(mailConnections).orderBy(mailConnections.createdAt)).map(open);
 }
 
 export async function disconnectMail(id: string) {
@@ -64,7 +71,7 @@ export async function saveImapConnection(input: { host: string; port: number; us
       imapHost: input.host,
       imapPort: input.port,
       imapUser: input.user,
-      imapPassword: input.password,
+      imapPassword: encryptSecret(input.password),
       imapTls: input.tls,
     })
     .onConflictDoUpdate({
@@ -73,7 +80,7 @@ export async function saveImapConnection(input: { host: string; port: number; us
         imapHost: input.host,
         imapPort: input.port,
         imapUser: input.user,
-        imapPassword: input.password || undefined,
+        imapPassword: input.password ? encryptSecret(input.password) : undefined,
         imapTls: input.tls,
         updatedAt: new Date(),
       },
@@ -82,5 +89,5 @@ export async function saveImapConnection(input: { host: string; port: number; us
 
 export async function getImapConnection() {
   const rows = await getDb().select().from(mailConnections).where(eq(mailConnections.provider, "imap")).limit(1);
-  return rows[0] ?? null;
+  return rows[0] ? open(rows[0]) : null;
 }

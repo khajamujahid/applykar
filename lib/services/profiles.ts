@@ -2,9 +2,10 @@ import { and, eq, sql } from "drizzle-orm";
 import { SENIORITIES, type AnswerRecord, type ProfileInput, type ProfileRecord, type Seniority } from "@/lib/domain";
 import { getDb } from "@/lib/db/client";
 import { ownerSettings, profiles, standardAnswers } from "@/lib/db/schema";
+import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { applicationAddress } from "@/lib/inbox/extract";
 import { defaultAnswers, defaultProfile, maxProfiles } from "@/lib/profile/defaults";
-import { ANSWER_CATALOG, CATALOG_KEYS, cleanQuestion, customAnswerKey, matchAnswerKey } from "@/lib/profile/answer-catalog";
+import { ANSWER_CATALOG, CATALOG_KEYS, SECRET_ANSWER_KEYS, cleanQuestion, customAnswerKey, matchAnswerKey } from "@/lib/profile/answer-catalog";
 
 function asSeniority(values: string[]): Seniority[] {
   return values.filter((value): value is Seniority => (SENIORITIES as readonly string[]).includes(value));
@@ -116,7 +117,7 @@ export async function getAnswers(profileId: string): Promise<AnswerRecord[]> {
     rows = await getDb().select().from(standardAnswers).where(eq(standardAnswers.profileId, profileId));
   }
   return rows
-    .map((row) => ({ key: row.key, question: row.question, answer: row.answer, source: row.source ?? null }))
+    .map((row) => ({ key: row.key, question: row.question, answer: SECRET_ANSWER_KEYS.has(row.key) ? decryptSecret(row.answer) : row.answer, source: row.source ?? null }))
     .sort((a, b) => a.key.localeCompare(b.key));
 }
 
@@ -204,12 +205,14 @@ export async function updateProfile(id: string, patch: Partial<ProfileInput>): P
 export async function updateAnswers(profileId: string, answers: AnswerRecord[]): Promise<AnswerRecord[]> {
   const db = getDb();
   for (const answer of answers) {
+    // Career-site passwords are encrypted at rest.
+    const stored = SECRET_ANSWER_KEYS.has(answer.key) ? encryptSecret(answer.answer) : answer.answer;
     await db
       .insert(standardAnswers)
-      .values({ profileId, key: answer.key, question: answer.question, answer: answer.answer })
+      .values({ profileId, key: answer.key, question: answer.question, answer: stored })
       .onConflictDoUpdate({
         target: [standardAnswers.profileId, standardAnswers.key],
-        set: { question: answer.question, answer: answer.answer, source: null, updatedAt: new Date() },
+        set: { question: answer.question, answer: stored, source: null, updatedAt: new Date() },
       });
   }
   return getAnswers(profileId);
