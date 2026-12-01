@@ -332,7 +332,7 @@ export async function processApplication(
         resumeFilePath,
         applicant: { name: OWNER_NAME, email, yearsExperience: totalYears(ctx) ?? profile?.yearsExperience ?? null },
         submit,
-        verification: mailWaiter(app.profileId, new Date()),
+        verification: mailWaiter(app.profileId, new Date(), undefined, { source, until: new Date(Date.now() + atsDeadlineMs(source) - 20_000) }),
         autoAnswer: (label, options, kind) => {
           const value = autoAnswer(label, options, ctx, kind);
           if (value) drafts.push({ label, answer: value });
@@ -421,11 +421,12 @@ export function atsDeadlineMs(source: string): number {
     rippling: 90_000,
     smartrecruiters: 90_000,
     greenhouse: 150_000,
-    icims: 180_000,
+    icims: 240_000,
     workday: 420_000,
     taleo: 120_000,
     successfactors: 120_000,
-    amazon: 180_000,
+    // Room for a ~3 minute wait on an emailed sign-in code.
+    amazon: 270_000,
   };
   return limits[source] ?? 90_000;
 }

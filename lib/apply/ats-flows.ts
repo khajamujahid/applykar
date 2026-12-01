@@ -5,7 +5,7 @@ import type { Locator, Page } from "playwright";
 import { planForm, savedValue, type FormQuestion } from "@/lib/apply/plan";
 import { ruleAnswer } from "@/lib/profile/rules";
 import { matchOption } from "@/lib/profile/answer-catalog";
-import { hasVerificationChallenge, type ApplyRequest, type ApplyResult } from "@/lib/apply/browser";
+import { hasVerificationChallenge, verificationMissed, type ApplyRequest, type ApplyResult } from "@/lib/apply/browser";
 import { challengeResult } from "@/lib/apply/challenge";
 import { parseResumeText } from "@/lib/resume/parse-text";
 
@@ -887,7 +887,7 @@ export async function applyWorkday(page: Page, request: ApplyRequest): Promise<A
         if (!request.verification) await page.waitForTimeout(15_000);
         else break;
       }
-      return { status: "failed", missing: [], proofNote: null, screenshotPath: await shot(page, "workday"), error: "Workday sent a verification email that has not arrived yet." };
+      return verificationMissed(request, "link", await shot(page, "workday"));
     }
   }
 
@@ -1003,7 +1003,7 @@ export async function applyIcims(page: Page, request: ApplyRequest): Promise<App
     const code = frame.locator("input[name*='code' i], input[autocomplete='one-time-code']").first();
     if (await code.isVisible().catch(() => false)) {
       const value = request.verification ? await request.verification.getCode(request.employer) : null;
-      if (!value) return { status: "failed", missing: [], proofNote: null, screenshotPath: await shot(page, "icims"), error: "iCIMS asked for an email code that has not arrived." };
+      if (!value) return verificationMissed(request, "code", await shot(page, "icims"));
       await code.fill(value);
       await frame.locator("button[type='submit'], input[type='submit']").first().click();
       await page.waitForTimeout(4000);

@@ -19,7 +19,15 @@ export const CONFIRM_RE =
 export type VerificationLookup = {
   getCode(employer: string): Promise<string | null>;
   getLink(employer: string): Promise<string | null>;
+  /** Needs-you text for a code/link that never came (no secrets). */
+  missText?(kind: "code" | "link"): string;
 };
+
+/** Skipped (not failed) when an emailed code/link never arrives, so background auto-apply moves on. */
+export function verificationMissed(request: ApplyRequest, kind: "code" | "link", screenshotPath: string | null): ApplyResult {
+  const reason = request.verification?.missText?.(kind) ?? `Email ${kind === "code" ? "verification code" : "confirmation link"} (Needs you: connect your application Gmail on the Inbox page so Applykar can read it)`;
+  return { status: "skipped", missing: [reason], proofNote: reason, screenshotPath };
+}
 
 export type ApplyRequest = {
   url: string;
@@ -786,7 +794,7 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     const code = await request.verification.getCode(request.employer);
     if (!code) {
       await shoot();
-      return { status: "failed", missing: [], proofNote: null, screenshotPath, error: "The form asked for an email security code that has not arrived." };
+      return verificationMissed(request, "code", screenshotPath);
     }
     const boxes = await splitCode.count();
     for (let index = 0; index < boxes && index < code.length; index += 1) await splitCode.nth(index).fill(code[index]);
@@ -799,7 +807,7 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     code = await request.verification.getCode(request.employer);
     if (!code) {
       await shoot();
-      return { status: "failed", missing: [], proofNote: null, screenshotPath, error: "The form asked for a verification code that is not in the inbox." };
+      return verificationMissed(request, "code", screenshotPath);
     }
     await codeField.fill(code);
     await page.locator("button[type='submit'], input[type='submit']").first().click();

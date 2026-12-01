@@ -56,7 +56,7 @@ async function runOne(item: {
       resumeFilename: profile.resumeFilename,
       applicant: { name: OWNER_NAME, email },
       submit,
-      verification: mailWaiter(profileId, new Date()),
+      verification: mailWaiter(profileId, new Date(), undefined, { source: item.source }),
     });
     if (result.status === "applied") {
       const application = await queueApplication(profileId, item.jobId, "ready_for_review");

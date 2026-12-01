@@ -42,7 +42,7 @@ export function EmailScreen({ connections, activity, notice, googleReady }: { co
             Connect other email (IMAP)
           </button>
         </div>
-        <p className="mt-2 text-[12px] text-muted-foreground">Any Gmail account works, even one different from your sign-in. Connect as many as you use for job applications.</p>
+        <p className="mt-2 text-[12px] text-muted-foreground">Any Gmail account works, even one different from your sign-in. Connect the one you apply with: background auto-apply reads sign-in codes and confirmation links from it (Amazon jobs, Workday, Greenhouse, iCIMS, Lever, SmartRecruiters), only mail from that site that arrives while it waits, for up to 3 minutes.</p>
 
         <div className="mt-6 rounded-xl border border-border p-4">
           <div className="flex items-center justify-between">

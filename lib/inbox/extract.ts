@@ -19,9 +19,6 @@ export type ExtractedMail = {
   verifyUrl: string | null;
 };
 
-const CODE =
-  /(?:verification code|one-time passcode|one time passcode|passcode|security code|enter this code|your code)(?:\s+is|\s*:)?\s*([0-9]{4,8})\b/i;
-
 const CONFIRMATION =
   /thank you for applying|application (?:was|has been) (?:submitted|received)|we received your application|successfully submitted your application|your application has been received/i;
 
@@ -35,26 +32,62 @@ export function detectAts(from: string, text: string): AtsName {
 }
 
 // Greenhouse: "Copy and paste this code into the security code field on your application: AbC12xYz"
-const ALNUM_CODE = /(?:security code field[^:\n]*|verification code|security code|your code)\s*(?:is|:)\s*([A-Za-z0-9]{6,10})\b/i;
+const GREENHOUSE_CODE = /security code field[^:\n]*:\s*([A-Za-z0-9]{6,10})\b/i;
+// "483920 is your verification code" / "123456 is your Amazon.jobs one-time passcode"
+const CODE_FIRST = /(?<![\w$#.\/-])(\d{4,8})\s+is\s+your\s+(?:[\w.-]+\s+){0,3}?(?:verification|security|one[- ]?time|sign[- ]?in|login|access|confirmation)?\s*(?:pass)?code\b/i;
+// Words that introduce a code. The code itself is the first standalone 4-8 digit number (or "123 456") shortly after.
+const CODE_KEY =
+  /(?:verification|security|one[- ]?time|confirmation|access|sign[- ]?in|log[- ]?in|authentication|auth|validation|otp)\s*(?:pass)?code|passcode|one[- ]time password|\bOTP\b|\bPIN\b|(?:enter|use)\s+(?:this|the following|the)\s+code|your code|code below|code is/gi;
+const NUMBER = /(?<![\w$#.\/:@-])(\d{3}[ -]\d{3}|\d{4,8})(?![\w\/@-]|[.,]\d)/g;
+// Alphanumeric codes: only when explicitly given after "code:"/"code is", and mixing letters and digits.
+const ALNUM_CODE = /(?:verification code|security code|access code|one[- ]time code|passcode|your code)\s*(?:is:?|:)\s*([A-Za-z0-9]{6,10})\b/i;
 
-export function extractCode(text: string): string | null {
-  const match = CODE.exec(text);
-  if (match?.[1]) return match[1];
-  const alnum = ALNUM_CODE.exec(text);
-  return alnum?.[1] && /\d/.test(alnum[1]) ? alnum[1] : alnum?.[1] && /^[A-Za-z0-9]{8}$/.test(alnum[1]) ? alnum[1] : null;
+function codeNear(text: string, from: number): string | null {
+  const window = text.slice(from, from + 160);
+  const found: string[] = [];
+  for (const match of window.matchAll(NUMBER)) {
+    const tail = window.slice((match.index ?? 0) + match[0].length, (match.index ?? 0) + match[0].length + 16);
+    if (/^\s*(?:minutes?|mins?|hours?|hrs?|seconds?|secs?|days?)\b/i.test(tail)) continue;
+    const head = window.slice(Math.max(0, (match.index ?? 0) - 14), match.index ?? 0);
+    if (/(?:job|req(?:uisition)?|reference|ref|order|id|#)\s*(?:id|no\.?|number)?\s*[:#]?\s*$/i.test(head)) continue;
+    found.push(match[1].replace(/[ -]/g, ""));
+  }
+  // Prefer a 6-digit code (the common case) over a stray 4-digit number such as a year.
+  return found.find((code) => code.length === 6) ?? found.find((code) => !/^(?:19|20)\d\d$/.test(code)) ?? null;
 }
 
+/** The one-time code in an email (Amazon, Workday, Greenhouse, iCIMS, Lever, SmartRecruiters, generic). */
+export function extractCode(text: string): string | null {
+  const flat = text.replace(/\u00a0/g, " ");
+  const greenhouse = GREENHOUSE_CODE.exec(flat);
+  if (greenhouse?.[1]) return greenhouse[1];
+  const first = CODE_FIRST.exec(flat);
+  if (first?.[1]) return first[1];
+  for (const key of flat.matchAll(CODE_KEY)) {
+    const code = codeNear(flat, (key.index ?? 0) + key[0].length);
+    if (code) return code;
+  }
+  const alnum = ALNUM_CODE.exec(flat);
+  if (alnum?.[1] && /\d/.test(alnum[1]) && /[A-Za-z]/.test(alnum[1])) return alnum[1];
+  return null;
+}
+
+const LINK_SKIP = /unsubscribe|privacy|terms|preferences|\/help|support\.|facebook|linkedin|twitter|instagram|youtube|\.(?:png|jpe?g|gif|svg)(?:\?|$)|mailto:|policies|legal/i;
+const ATS_LINK = /greenhouse|lever\.co|myworkday|workday\.com|icims|smartrecruiters|amazon\.jobs|ashbyhq/i;
+
+/** The verify / confirm / activate link in an email (never an unsubscribe, privacy or job link). */
 export function extractVerifyUrl(text: string): string | null {
-  const links = text.match(/https?:\/\/[^\s"'<>]+/gi) ?? [];
+  const links = text.replace(/&amp;/g, "&").match(/https?:\/\/[^\s"'<>]+/gi) ?? [];
   let best: { url: string; score: number } | null = null;
   for (const raw of links) {
-    const url = raw.replace(/[),.;]+$/, "");
+    const url = raw.replace(/[),.;\]]+$/, "");
+    if (LINK_SKIP.test(url)) continue;
     const lowered = url.toLowerCase();
     let score = 0;
-    if (/verify|confirm|activate|validation|one-time|otp/.test(lowered)) score += 3;
-    if (/token=|code=/.test(lowered)) score += 2;
-    if (/greenhouse|lever\.co|myworkday|icims/.test(lowered)) score += 1;
-    if (score === 0) continue;
+    if (/verif|confirm|activat|validat|one-time|otp|magic|email-?link|reset-?link/.test(lowered)) score += 3;
+    if (/[?&](?:token|code|key|t|otp|ticket)=|\/(?:token|activate|verify)\/[\w-]{12,}/.test(lowered)) score += 2;
+    if (ATS_LINK.test(lowered)) score += 1;
+    if (score < 2) continue;
     if (!best || score > best.score) best = { url, score };
   }
   return best?.url ?? null;

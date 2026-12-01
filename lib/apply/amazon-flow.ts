@@ -1,15 +1,17 @@
 /**
  * Amazon jobs apply flow (account.amazon.jobs). Applying needs his Amazon jobs candidate account:
  *  - sign-in page (passport.amazon.jobs): his application email, then his saved career-site password (Settings);
- *  - a one-time code, captcha, "create account", or no saved password => Skipped with the reason (never bypassed,
- *    never an account created for him);
+ *  - a one-time sign-in code: read from his connected Gmail (only mail from amazon.jobs/amazon.com that arrived after
+ *    the code was sent, ~3 min) and entered; none => Skipped with the reason;
+ *  - captcha, "create account", or no saved password => Skipped with the reason (never bypassed, never an account
+ *    created for him);
  *  - signed in: each step is filled by the generic engine (saved answers, resume answers, the tailored resume upload)
  *    and Continue is pressed until the final page; nothing is submitted while a required field is empty, and only
  *    when submitting is on.
  */
 import type { Page } from "playwright";
 import { savedValue } from "@/lib/apply/plan";
-import { applyOnPage, hasVerificationChallenge, type ApplyRequest, type ApplyResult } from "@/lib/apply/browser";
+import { applyOnPage, hasVerificationChallenge, verificationMissed, type ApplyRequest, type ApplyResult } from "@/lib/apply/browser";
 import { challengeResult } from "@/lib/apply/challenge";
 
 export type AmazonGate = "signed_in" | "email" | "password" | "otp" | "create_account" | "captcha" | "already_applied" | "closed" | "unknown";
@@ -49,6 +51,20 @@ async function clickContinue(page: Page, names = /^(continue|next|sign in|log in
   return true;
 }
 
+/** Type an emailed code into a single field or one-digit-per-box fields (the code is never logged). */
+async function fillCode(page: Page, code: string): Promise<void> {
+  const boxes = page.locator("input[maxlength='1']:visible");
+  const n = await boxes.count().catch(() => 0);
+  if (n >= code.length && n <= 10) {
+    for (let i = 0; i < code.length; i += 1) await boxes.nth(i).fill(code[i]);
+    return;
+  }
+  await page
+    .locator("input[autocomplete='one-time-code']:visible, input[name*='otp' i]:visible, input[name*='code' i]:visible, input[inputmode='numeric']:visible")
+    .first()
+    .fill(code);
+}
+
 /** Sign in (if needed) and fill every step. */
 export async function applyAmazon(page: Page, request: ApplyRequest): Promise<ApplyResult> {
   page.setDefaultTimeout(15_000);
@@ -57,12 +73,23 @@ export async function applyAmazon(page: Page, request: ApplyRequest): Promise<Ap
   // Cookie banner: decline advertising cookies (no effect on the application).
   await page.getByRole("button", { name: /^reject all$/i }).first().click({ timeout: 3_000 }).catch(() => undefined);
 
-  for (let attempt = 0; attempt < 4; attempt += 1) {
+  let codesEntered = 0;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
     if (await hasVerificationChallenge(page)) return challengeResult(null, "Amazon jobs showed a captcha. Applykar will not bypass it.");
     const gate = await readGate(page);
     if (gate === "signed_in") break;
     if (gate === "captcha") return challengeResult(null, "Amazon jobs showed a captcha. Applykar will not bypass it.");
-    if (gate === "otp") return skipped("Amazon jobs sign-in code (Needs you: Amazon sent a one-time code; Applykar does not enter or bypass sign-in codes. Sign in to amazon.jobs once on a trusted device)");
+    if (gate === "otp") {
+      if (codesEntered >= 2) return skipped("Amazon jobs sign-in code (Needs you: Amazon did not accept the emailed code)");
+      if (!request.verification) return verificationMissed(request, "code", null);
+      const code = await request.verification.getCode(request.employer || "Amazon");
+      if (!code) return verificationMissed(request, "code", null);
+      await fillCode(page, code);
+      codesEntered += 1;
+      if (!(await clickContinue(page, /^(continue|verify|submit|sign in|next|confirm)$/i))) await page.locator("button[type='submit']").first().click({ timeout: 8_000 }).catch(() => undefined);
+      await page.waitForTimeout(4_000);
+      continue;
+    }
     if (gate === "create_account") return skipped("Amazon jobs account (Needs you: no Amazon jobs account for your application email; create it once yourself at amazon.jobs. Applykar never creates accounts for you)");
     if (gate === "already_applied") return skipped("Already applied to this Amazon job");
     if (gate === "closed") return { status: "failed", missing: [], proofNote: null, screenshotPath: null, error: "This Amazon job is closed." };
