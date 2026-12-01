@@ -76,7 +76,7 @@ async function mapPool<T>(items: T[], limit: number, fn: (item: T) => Promise<vo
 async function fillRelevantDetails(
   jobs: NormalizedJob[],
   loader: (job: NormalizedJob) => Promise<{ descriptionText?: string; postedAt?: Date | null } | null>,
-  cap = 20,
+  cap = 80,
 ): Promise<void> {
   const targets = jobs.filter((job) => isTitleRelevant(job.title)).slice(0, cap);
   await mapPool(targets, 3, async (job) => {
@@ -345,6 +345,16 @@ export const breezyAdapter: BoardAdapter = {
   },
 };
 
+
+/** CXS job detail URL. applyUrl already includes /{site}/job/..., so do not prefix another /job. */
+export function workdayJobDetailUrl(host: string, tenant: string, site: string, applyUrl: string): string {
+  const pathname = new URL(applyUrl).pathname;
+  const prefix = `/${site}`;
+  const rest = pathname.startsWith(`${prefix}/`) || pathname === prefix ? pathname.slice(prefix.length) : pathname;
+  const jobPath = rest.startsWith("/job/") || rest === "/job" ? rest : `/job${rest.startsWith("/") ? rest : `/${rest}`}`;
+  return `https://${host}/wday/cxs/${tenant}/${site}${jobPath}`;
+}
+
 export const workdayAdapter: BoardAdapter = {
   source: "workday",
   async fetchJobs(company) {
@@ -377,8 +387,7 @@ export const workdayAdapter: BoardAdapter = {
       if (!searchText && total && total <= maxPages * 20) break;
     }
     await fillRelevantDetails(all, async (job) => {
-      const path = new URL(job.applyUrl).pathname.replace(new RegExp(`^/${site}`), "");
-      const detail = asRecord(await getJson(`https://${host}/wday/cxs/${tenant}/${site}/job${path}`));
+      const detail = asRecord(await getJson(workdayJobDetailUrl(host, tenant, site, job.applyUrl)));
       const info = asRecord(detail?.jobPostingInfo) ?? detail;
       if (!info) return null;
       return {

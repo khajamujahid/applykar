@@ -1,3 +1,5 @@
+import { detectUsScope } from "@/lib/enrich/rules";
+
 /** Title patterns that match Khaja's software / data / cloud search. Used in SQL and ingest. */
 
 /** Postgres POSIX regex (case-insensitive via ~*). \y is a word boundary. */
@@ -32,6 +34,11 @@ export function keepUsJob(input: {
 }): boolean {
   if (input.usScope === "us") return true;
   if (input.usScope === "non_us") return false;
+  const inferred = detectUsScope({
+    location: input.locationRaw,
+    description: input.title ?? "",
+  });
+  if (inferred === "non_us") return false;
   if (input.workplace === "remote") return true;
   if (input.locationRaw?.trim()) return false;
   const blob = `${input.title ?? ""} ${input.descriptionText ?? ""}`;

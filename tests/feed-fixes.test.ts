@@ -6,6 +6,7 @@ import { salaryAdjustment, scoreJob } from "@/lib/fit/score";
 import { defaultProfile } from "@/lib/profile/defaults";
 import type { ProfileRecord, ScoredJob } from "@/lib/domain";
 import { parseHimalayas, parseHnComments, parseJobicy, parseRemoteOk } from "@/lib/sources/public";
+import { workdayJobDetailUrl } from "@/lib/sources/more";
 
 const profile: ProfileRecord = {
   ...defaultProfile(),
@@ -71,6 +72,12 @@ describe("F7 parseSalary", () => {
     expect(parseSalary("$1000 sign on bonus")).toMatchObject({ min: null, max: null });
     expect(parseSalary("Salary: $0 - $0")).toMatchObject({ min: null, max: null });
   });
+
+  it("rescales or drops mixed-unit yearly ranges like 140-155000", () => {
+    expect(parseSalary("140-155000")).toMatchObject({ min: 140000, max: 155000, interval: "year" });
+    expect(parseSalary("$140 - $155,000 a year")).toMatchObject({ min: 140000, max: 155000, interval: "year" });
+    expect(parseSalary("5-20000 years")).toMatchObject({ min: null, max: null });
+  });
 });
 
 describe("F8 detectUsScope", () => {
@@ -99,6 +106,9 @@ describe("F12 workplace and keepUs", () => {
     expect(keepUsJob({ usScope: "unknown", workplace: "unknown", locationRaw: null, title: "Cook" })).toBe(false);
     expect(keepUsJob({ usScope: "unknown", workplace: "remote", locationRaw: null, title: "Engineer" })).toBe(true);
     expect(keepUsJob({ usScope: "us", workplace: "onsite", locationRaw: "Austin, TX", title: "Engineer" })).toBe(true);
+    expect(keepUsJob({ usScope: "unknown", workplace: "remote", locationRaw: "Berlin, Germany", title: "Engineer" })).toBe(false);
+    expect(keepUsJob({ usScope: "unknown", workplace: "remote", locationRaw: "Lima, Peru", title: "Sr. Data Scientist" })).toBe(false);
+    expect(keepUsJob({ usScope: "unknown", workplace: "remote", locationRaw: null, title: "Senior Data Engineer - Canada only" })).toBe(false);
   });
 });
 
@@ -250,6 +260,19 @@ describe("public source parsers", () => {
     expect(parseHnComments([
       { objectID: "100", parent_id: "99", created_at: "2026-11-03T00:00:00Z", comment_text: "Are you still accepting applications?" },
     ], "50338728")).toHaveLength(0);
+  });
+
+  it("builds Workday CXS detail URLs without a doubled /job segment", () => {
+    expect(
+      workdayJobDetailUrl(
+        "sandvik.wd3.myworkdayjobs.com",
+        "sandvik",
+        "sandvik-jobs",
+        "https://sandvik.wd3.myworkdayjobs.com/sandvik-jobs/job/USA-NC-Charlotte/Application-Engineer_R0099544-2",
+      ),
+    ).toBe(
+      "https://sandvik.wd3.myworkdayjobs.com/wday/cxs/sandvik/sandvik-jobs/job/USA-NC-Charlotte/Application-Engineer_R0099544-2",
+    );
   });
 
   it("titleRelevantPredicate matches isTitleRelevant POSIX filters", () => {

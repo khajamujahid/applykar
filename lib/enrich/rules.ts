@@ -166,6 +166,14 @@ function acceptSalary(min: number, max: number, hour: boolean, slice: string, ki
   if (!kilo && !hasCurrency && high < 15_000) return empty;
   if (high < 10_000) return empty;
   if (high > 1_000_000) return empty;
+  // Mixed units like "140-155000" (low in thousands, high in dollars).
+  if (low < 1_000 && high >= 10_000) {
+    const rescaled = low * 1000;
+    if (high / low >= 20 && rescaled / high >= 0.5 && rescaled / high <= 2) {
+      return { min: rescaled, max: high, currency: "USD", interval: "year" };
+    }
+    return empty;
+  }
   return { min: low, max: high, currency: "USD", interval: "year" };
 }
 
@@ -344,6 +352,9 @@ export function detectUsScope(input: {
     )
   ) {
     return "us";
+  }
+  if ((hasNonUsSignal(description) || hasSafeForeignIso(description)) && !hasExplicitUsCountry(description) && !hasUsStateName(description)) {
+    return "non_us";
   }
   return "unknown";
 }
