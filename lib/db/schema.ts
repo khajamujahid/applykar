@@ -413,3 +413,14 @@ export const jobDetails = pgTable("job_details", {
   description: text("description").notNull(),
   fetchedAt: timestamp("fetched_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const applyRuns = pgTable("apply_runs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  runtime: text("runtime").notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+  launchMs: integer("launch_ms"),
+  durationMs: integer("duration_ms"),
+  processed: integer("processed").notNull().default(0),
+  requeued: integer("requeued").notNull().default(0),
+  error: text("error"),
+});

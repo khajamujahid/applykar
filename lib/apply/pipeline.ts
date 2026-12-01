@@ -11,7 +11,7 @@ import path from "node:path";
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { Browser } from "playwright-core";
 import { getDb } from "@/lib/db/client";
-import { applications, jobDetails, jobs, companies, ownerSettings, profiles, tailoredResumes } from "@/lib/db/schema";
+import { applications, jobDetails, jobs, companies, ownerSettings, profiles, tailoredResumes, applyRuns } from "@/lib/db/schema";
 import type { ApplicationStatus } from "@/lib/domain";
 import { fetchJobDescription } from "@/lib/jobs/details";
 import { applyTarget } from "@/lib/apply/hosts";
@@ -329,7 +329,17 @@ export async function processApplication(
           return value;
         },
       };
-      const result = await applyOnPage(page as never, request);
+      const deadline = atsDeadlineMs(source);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const result = await Promise.race([
+        applyOnPage(page as never, request),
+        new Promise<Awaited<ReturnType<typeof applyOnPage>>>((resolve) => {
+          timer = setTimeout(() => {
+            void page.close().catch(() => undefined);
+            resolve({ status: "failed", error: `Stopped after ${Math.round(deadline / 1000)}s on the ${source} form (per-site time limit)`, missing: [], proofNote: null, screenshotPath: null, answers: [] });
+          }, deadline);
+        }),
+      ]).finally(() => clearTimeout(timer));
       const uploaded = (result.answers ?? []).some((a) => a.question === "Resume") || Boolean((request as { uploadedResume?: string }).uploadedResume);
       if (resume && uploaded) await addEvent(app.id, "resume_uploaded", `Uploaded your ${resume.note.startsWith("Tailored") ? "tailored " : ""}resume (${resume.filename}, ${Math.round(resume.pdf.length / 1024)} KB, sha256 ${createHash("sha256").update(resume.pdf).digest("hex").slice(0, 12)})`).catch(() => undefined);
       if (drafts.length) {
@@ -382,6 +392,38 @@ export async function processApplication(
   }
 }
 
+/**
+ * Hard time limit per application by ATS, so one slow or stuck form can't eat a whole queue run.
+ * Simple hosted forms finish in 5-25s; multi-page or account-based ATSs get longer. Greenhouse/Workday include
+ * room for an emailed verification code (mail-wait polls up to ~2 minutes).
+ */
+export function atsDeadlineMs(source: string): number {
+  const override = Number(process.env.APPLY_DEADLINE_MS || 0);
+  if (override > 0) return override;
+  const limits: Record<string, number> = {
+    lever: 60_000,
+    ashby: 60_000,
+    breezy: 60_000,
+    jazzhr: 60_000,
+    recruitee: 60_000,
+    workable: 75_000,
+    bamboohr: 75_000,
+    rippling: 90_000,
+    smartrecruiters: 90_000,
+    greenhouse: 150_000,
+    icims: 180_000,
+    workday: 240_000,
+  };
+  return limits[source] ?? 90_000;
+}
+
+/** How many times this application was re-queued because the browser would not start. */
+async function browserRetries(id: string): Promise<number> {
+  const rows = await getDb().execute(sql`SELECT count(*)::int AS n FROM applications, jsonb_array_elements(events) e WHERE id = ${id}::uuid AND e->>'kind' = 'browser_retry'`);
+  const list = ("rows" in rows ? rows.rows : rows) as { n: number }[];
+  return Number(list[0]?.n ?? 0);
+}
+
 /** Applications submitted today (for the daily limit). */
 export async function appliedToday(): Promise<number> {
   const rows = await getDb().execute(sql`SELECT count(*)::int AS n FROM applications WHERE applied_at >= date_trunc('day', now())`);
@@ -398,13 +440,23 @@ export async function drainQueue(
   const budget = options.budgetMs ?? 230_000;
   const lanes = Math.max(1, Math.min(8, options.concurrency ?? Number(process.env.APPLY_CONCURRENCY || 3)));
   let processed = 0;
+  let requeued = 0;
+  let launchMs: number | null = null;
+  let runError: string | null = null;
+  let browserBroken = false;
   await failStuckApplications().catch(() => undefined);
   const ids = options.ids ? [...options.ids] : null;
   // One browser for all lanes; memoise the promise so parallel lanes never launch (and unpack) Chromium twice.
   let browserP: Promise<Browser> | null = null;
-  const shared = () => (browserP ??= launch());
+  const shared = () =>
+    (browserP ??= (async () => {
+      const t = Date.now();
+      const b = await launch();
+      launchMs = Date.now() - t;
+      return b;
+    })());
   const lane = async () => {
-    while (Date.now() - started < budget) {
+    while (Date.now() - started < budget && !browserBroken) {
       let claimed: { id: string; profileId: string; jobId: string } | undefined;
       if (ids) {
         const nextId = ids.shift();
@@ -416,11 +468,20 @@ export async function drainQueue(
         if (!claimed) return;
       }
       const browser = await shared().catch(async (error: unknown) => {
-        await addEvent(claimed!.id, "failed", `Could not start the browser (${error instanceof Error ? error.message.slice(0, 80) : "error"}). Use Retry.`, { status: "failed" }).catch(() => undefined);
-        browserP = null;
+        const message = error instanceof Error ? error.message.slice(0, 80) : "error";
+        runError = `browser launch: ${message}`;
+        browserBroken = true;
+        // Put the job straight back in the queue for the next run (handed off below) instead of failing it,
+        // unless the browser already failed to start for it twice.
+        if (await browserRetries(claimed!.id) < 2) {
+          await addEvent(claimed!.id, "browser_retry", `Browser did not start (${message}); re-queued for the next run`, { status: "queued" }).catch(() => undefined);
+          requeued += 1;
+        } else {
+          await addEvent(claimed!.id, "failed", `Could not start the browser (${message}). Use Retry.`, { status: "failed" }).catch(() => undefined);
+        }
         return null;
       });
-      if (!browser) continue;
+      if (!browser) return;
       await processApplication(claimed, launch, browser);
       processed += 1;
     }
@@ -429,6 +490,13 @@ export async function drainQueue(
     await Promise.all(Array.from({ length: lanes }, () => lane()));
   } finally {
     if (browserP) await (await (browserP as Promise<Browser>).catch(() => null))?.close().catch(() => undefined);
+  }
+  const runtime = process.env.VERCEL ? "vercel" : process.env.GITHUB_ACTIONS ? "actions" : "local";
+  if (processed || requeued || runError) {
+    await getDb()
+      .insert(applyRuns)
+      .values({ runtime, launchMs, durationMs: Date.now() - started, processed, requeued, error: runError })
+      .catch(() => undefined);
   }
   const remaining = await getDb().execute(sql`SELECT 1 FROM applications WHERE status = 'queued' LIMIT 1`);
   const rows = "rows" in remaining ? remaining.rows : remaining;

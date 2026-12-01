@@ -17,13 +17,28 @@ async function installFonts(): Promise<void> {
   }
 }
 
+// One unpack of the serverless Chromium binary per process: concurrent executablePath() calls in the same warm
+// instance raced on writing /tmp/chromium and made launch fail with "spawn ETXTBSY".
+let executablePathP: Promise<string> | null = null;
+
 export async function launchChromium(): Promise<Browser> {
   const { chromium } = await import("playwright-core");
   if (process.env.VERCEL) {
     const serverless = (await import("@sparticuz/chromium")).default;
-    const executablePath = await serverless.executablePath();
-    await installFonts();
-    return chromium.launch({ args: serverless.args, executablePath, headless: true });
+    executablePathP ??= Promise.all([serverless.executablePath(), installFonts()]).then(([path]) => path);
+    const executablePath = await executablePathP.catch((error) => {
+      executablePathP = null;
+      throw error;
+    });
+    // The binary can still be busy for a moment right after it is written; retry briefly instead of failing the run.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await chromium.launch({ args: serverless.args, executablePath, headless: true });
+      } catch (error) {
+        if (attempt >= 4 || !/ETXTBSY|EBUSY/.test(String(error))) throw error;
+        await new Promise((r) => setTimeout(r, 250 * attempt));
+      }
+    }
   }
   return chromium.launch({ headless: true });
 }
