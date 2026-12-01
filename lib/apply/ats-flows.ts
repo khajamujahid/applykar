@@ -174,6 +174,9 @@ function workdayValue(field: WorkdayField, request: ApplyRequest): string | null
         const now = new Date();
         return `${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}/${now.getFullYear()}`;
       }
+      // Workday reads these as Yes/No dropdowns without exposing options here: he is an adult.
+      if (/\b(under|younger than|less than) (the age of )?18\b|\bif you are a minor\b/i.test(field.label)) return "No";
+      if (/(at least|over|older than) (the age of )?18\b|18 (years|yrs)( of age| old)? or older|\b18\+/i.test(field.label)) return "Yes";
       const planned = planForm([{ id, label: field.label, required: field.required, kind: "text", options: [] }], answers, request.applicant, request.autoAnswer);
       if (/salary|compensation|desired pay|expected pay/i.test(field.label) && !/hour|hourly|per hour/i.test(field.label)) {
         const raw = planned.answers[0]?.value ?? savedValue(answers, "salary_expectation") ?? "";
@@ -403,6 +406,21 @@ async function typeWorkdayDate(group: Locator, id: string, when: { month: string
   await combined.press("Tab").catch(() => undefined);
 }
 
+/** "Master of Science (M.S.), Data Science" -> "MS"; used when a tenant lists degrees as abbreviations. */
+export function workdayDegreeAbbr(degree: string): string | null {
+  const d = degree.toLowerCase();
+  if (/\bmba\b|business administration/.test(d) && /master|mba/.test(d)) return "MBA";
+  if (/ph\.?\s?d|doctor of philosophy/.test(d)) return "PHD";
+  if (/\bj\.?d\b|juris/.test(d)) return "JD";
+  if (/master of science|\bm\.?\s?s\.?(\b|\))|\bmsc\b/.test(d)) return "MS";
+  if (/master of arts|\bm\.?\s?a\.?(\b|\))/.test(d)) return "MA";
+  if (/bachelor of science|\bb\.?\s?s\.?(\b|\))|\bbsc\b/.test(d)) return "BS";
+  if (/bachelor of arts|\bb\.?\s?a\.?(\b|\))/.test(d)) return "BA";
+  if (/associate of science/.test(d)) return "AS";
+  if (/associate of arts/.test(d)) return "AA";
+  return null;
+}
+
 async function fillGroupText(group: Locator, id: string, value: string | undefined) {
   if (!value) return;
   const input = group.locator(`[data-automation-id='formField-${id}'] input, [data-automation-id='formField-${id}'] textarea`).first();
@@ -494,7 +512,10 @@ async function fillWorkdayHistory(page: Page, request: ApplyRequest) {
           const exact = edu.degree.replace(/\(.*?\)/g, "").replace(/\s+/g, " ").trim().toLowerCase();
           const honours = /honou?rs/i.test(edu.degree);
           const candidates = texts.filter((t) => t.toLowerCase().includes(want.toLowerCase()) && (honours || !/honou?rs/i.test(t)));
-          const pick = texts.find((t) => t.toLowerCase() === exact) ?? candidates.find((t) => t.toLowerCase().includes(exact)) ?? candidates.sort((a, b) => a.length - b.length)[0] ?? (texts.length === 1 && /^other$/i.test(texts[0]) ? texts[0] : undefined);
+          // Tenants with abbreviation lists (Interpublic: "BS", "MS", "MBA"…).
+          const abbr = workdayDegreeAbbr(edu.degree);
+          const abbrPick = abbr ? texts.find((t) => t.replace(/[^a-z]/gi, "").toUpperCase() === abbr) : undefined;
+          const pick = texts.find((t) => t.toLowerCase() === exact) ?? candidates.find((t) => t.toLowerCase().includes(exact)) ?? candidates.sort((a, b) => a.length - b.length)[0] ?? abbrPick ?? (texts.length === 1 && /^other$/i.test(texts[0]) ? texts[0] : undefined);
           if (process.env.APPLY_DEBUG) console.log("degree pick", pick, texts.slice(0, 40), await options.count());
           if (pick) await options.nth(texts.indexOf(pick)).click({ force: true }).catch(() => undefined);
           else await page.keyboard.press("Escape").catch(() => undefined);
