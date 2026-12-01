@@ -1,3 +1,4 @@
+import { getProfile } from "@/lib/services/profiles";
 import { rateLimit } from "@/lib/rate-limit";
 import { captureJob } from "@/lib/extension/capture";
 import { extensionCors, extensionJson, extensionProfile } from "@/lib/extension/http";
@@ -22,7 +23,8 @@ export async function POST(request: Request) {
     profileId?: string;
   };
   try {
-    const profileId = body.profileId || profile.id;
+    // L-3: a client-supplied profile must belong to the owner.
+    const profileId = body.profileId && body.profileId !== profile.id ? ((await getProfile(body.profileId, profile.email))?.id ?? profile.id) : profile.id;
     const result = await captureJob(profileId, {
       url: body.url ?? "",
       title: body.title ?? "",

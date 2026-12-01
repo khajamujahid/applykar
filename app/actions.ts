@@ -440,8 +440,9 @@ export async function saveProfileDetailsAction(profileId: string, formData: Form
 }
 
 /** Store an uploaded resume file for a profile (stored as-is; text extracted for matching). */
-export async function uploadResumeAction(profileId: string, formData: FormData) {
-  await currentProfile();
+export async function uploadResumeAction(requestedProfileId: string, formData: FormData) {
+  // L-3: only the owner's own profiles.
+  const profileId = await targetProfileId(requestedProfileId);
   const file = formData.get("resume");
   if (!(file instanceof File) || file.size === 0) return { ok: false, error: "Choose a file" };
   if (file.size > 5_000_000) return { ok: false, error: "Resume must be 5 MB or smaller." };
