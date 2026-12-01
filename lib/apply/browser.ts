@@ -376,7 +376,8 @@ export async function flowPosition(page: Page, source: string): Promise<{ issue:
 }
 
 export async function emptyRequiredFields(page: Page): Promise<string[]> {
-  return page.evaluate(requiredInPage);
+  if (process.env.APPLY_DEBUG) page.on("console", (m) => { if (m.text().includes(" <- ")) console.log(`[required] ${m.text()}`); });
+  return page.evaluate(requiredInPage as unknown as (debug: boolean) => string[], Boolean(process.env.APPLY_DEBUG));
 }
 
 export async function applyOnPage(page: Page, request: ApplyRequest, options?: { skipNavigation?: boolean }): Promise<ApplyResult> {
@@ -513,8 +514,14 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
           .catch(() => "");
         const forLabel = optionLabel;
         const wrapped = "";
-        const optionText = (forLabel || wrapped).replace(/\s+/g, " ").trim();
+        const optionText = (forLabel || wrapped).replace(/SVGs not supported by this browser\.?/gi, " ").replace(/\s+/g, " ").trim();
         if (optionText.toLowerCase() === answer.value.toLowerCase()) {
+          // Workable: the native box is opacity 0 inside a role=checkbox div; React only listens to that div (#47).
+          const aria = input.locator("xpath=ancestor::*[@role='checkbox' or @role='radio'][1]");
+          if (await aria.count().catch(() => 0)) {
+            if ((await aria.getAttribute("aria-checked").catch(() => null)) !== "true") await aria.click({ timeout: 5_000 }).catch(() => aria.click({ force: true, timeout: 3_000 }).catch(() => undefined));
+            if ((await aria.getAttribute("aria-checked").catch(() => null)) === "true") break;
+          }
           const ok = await input.check({ force: true, timeout: 5_000 }).then(() => true).catch(() => false);
           // Custom-styled boxes (Ashby) sometimes reject a direct check; click the visible label instead.
           if (!ok) await input.evaluate((node: Element) => (node.closest("label") as HTMLElement | null)?.click()).catch(() => undefined);
