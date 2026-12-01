@@ -293,7 +293,7 @@ export async function processApplication(
     const profileRow = (await getDb().select({ resumeData: profiles.resumeData }).from(profiles).where(eq(profiles.id, app.profileId)).limit(1))[0];
     const resumeText = profile?.resumeText ?? "";
     const base = (profileRow?.resumeData as ResumeData | null)?.personalInformation ? (profileRow!.resumeData as ResumeData) : parseResumeText(resumeText);
-    const ctx: AutoContext = { resumeText, resume: base, job: { title: job.title, companyName: job.companyName } };
+    const ctx: AutoContext = { resumeText, resume: base, job: { title: job.title, companyName: job.companyName }, skills: profile?.skills ?? [] };
     browser = shared ?? (await launch());
     const context = await browser.newContext(applyContextOptions());
     try {

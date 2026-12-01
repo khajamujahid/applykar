@@ -18,6 +18,8 @@ export type AutoContext = {
   resumeText: string;
   resume: ResumeData | null;
   job?: { title: string; companyName: string } | null;
+  /** The active profile's saved skills (in addition to the resume's own skills section). */
+  skills?: string[];
 };
 
 export const SENSITIVE_RE =
@@ -41,6 +43,45 @@ function mentions(haystack: string, term: string): boolean {
   return new RegExp(`(^|[^a-z0-9])${esc}($|[^a-z0-9])`, "i").test(haystack);
 }
 
+/**
+ * Other spellings, and skills that imply the asked one, so "Node.js" finds a resume's "NodeJS"/"Express" and
+ * "JavaScript"/"HTML"/"CSS" find "TypeScript"/"React". Keys are lowercase question terms.
+ */
+const SKILL_ALIASES: Record<string, string[]> = {
+  "node.js": ["node", "nodejs", "node js", "express", "express.js", "expressjs", "nestjs", "nest.js"],
+  node: ["node.js", "nodejs", "express", "nestjs"],
+  javascript: ["js", "ecmascript", "es6", "typescript", "react", "react.js", "reactjs", "angular", "vue", "vue.js", "next.js", "nextjs", "node.js", "nodejs", "jquery"],
+  typescript: ["ts"],
+  html: ["html5", "jsx", "react", "angular", "vue", "next.js"],
+  css: ["css3", "sass", "scss", "less", "tailwind", "tailwindcss", "bootstrap", "styled-components", "react", "angular", "vue", "next.js"],
+  react: ["reactjs", "react.js", "next.js", "react native"],
+  "next.js": ["nextjs"],
+  postgresql: ["postgres", "psql"],
+  kubernetes: ["k8s", "eks", "aks", "gke"],
+  go: ["golang"],
+  "spring boot": ["springboot"],
+  "c#": ["csharp", ".net"],
+  aws: ["amazon web services"],
+  gcp: ["google cloud"],
+};
+
+/** True when the resume (or profile skills) has the skill under its name or one of its aliases. */
+export function hasSkill(corpus: string, term: string): boolean {
+  if (mentions(corpus, term)) return true;
+  return (SKILL_ALIASES[term.trim().toLowerCase()] ?? []).some((a) => mentions(corpus, a));
+}
+
+/** Resume text plus the resume's skills section, role technologies and the profile's saved skills. */
+function skillCorpus(ctx: AutoContext): string {
+  const r = ctx.resume;
+  const extra = [
+    ...(r?.skillCategories ?? []).flatMap((c) => c.skills),
+    ...(r?.workExperience ?? []).flatMap((w) => w.technologies ?? []),
+    ...(ctx.skills ?? []),
+  ];
+  return extra.length ? `${ctx.resumeText}\n${extra.join(", ")}` : ctx.resumeText;
+}
+
 /** Total years: the resume's own "N+ years" claim if present, else the sum of dated roles. */
 export function totalYears(ctx: AutoContext): number | null {
   const stated = ctx.resumeText.match(/(\d{1,2})\+?\s*(?:years|yrs)/i);
@@ -58,13 +99,13 @@ export function skillYears(skill: string, ctx: AutoContext): number {
   let months = 0;
   for (const w of ctx.resume?.workExperience ?? []) {
     const text = [w.role, ...w.responsibilities, ...(w.technologies ?? [])].join(" ");
-    if (!mentions(text, skill)) continue;
+    if (!hasSkill(text, skill)) continue;
     const a = toMonth(w.startDate);
     const b = toMonth(w.endDate ?? "present");
     if (a != null && b != null && b >= a) months += b - a + 1;
   }
   if (months) return Math.max(1, Math.round(months / 12));
-  return mentions(ctx.resumeText, skill) ? 1 : 0;
+  return hasSkill(skillCorpus(ctx), skill) ? 1 : 0;
 }
 
 /** Years in roles whose title contains the asked role (e.g. "data analyst"). */
@@ -146,10 +187,10 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
   const q = normalizeSkills(label.trim());
   if (!q || SENSITIVE_RE.test(q)) return null;
   const pick = (value: string | null) => (value == null ? null : options.length ? matchOption(value, options) : value);
-  const corpus = ctx.resumeText;
+  const corpus = skillCorpus(ctx);
   const terms = questionTerms(q);
-  // Report each skill with the resume's own casing ("React", not "react").
-  const found = [...new Set(terms.filter((t) => mentions(corpus, t)).map((t) => {
+  // Report each skill with the resume's own casing ("React", not "react"); an alias hit reports the asked name.
+  const found = [...new Set(terms.filter((t) => hasSkill(corpus, t)).map((t) => {
     const esc = t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return corpus.match(new RegExp(`(?<![A-Za-z0-9])${esc}(?![A-Za-z0-9])`, "i"))?.[0] ?? t;
   }))];
