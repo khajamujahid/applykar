@@ -33,14 +33,35 @@ export function AiPanel({
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [engine, setEngine] = useState<string | null>(null);
-  const end = useRef<HTMLDivElement>(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  const startOfThread = useRef(false);
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
-  }, [messages, busy]);
+    if (!sheetOpen) {
+      startOfThread.current = false;
+      return;
+    }
+    startOfThread.current = true;
+    const id = requestAnimationFrame(() => {
+      if (listRef.current) listRef.current.scrollTop = 0;
+    });
+    return () => cancelAnimationFrame(id);
+  }, [sheetOpen]);
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    // Pin the header; only the message list scrolls. Stay at the greeting when the sheet first opens.
+    if (sheetOpen && startOfThread.current) {
+      el.scrollTop = 0;
+      return;
+    }
+    el.scrollTop = el.scrollHeight;
+  }, [messages, busy, sheetOpen]);
 
   async function send(message: string) {
     const content = message.trim();
     if (!content || busy) return;
+    startOfThread.current = false;
     setText("");
     setMessages((m) => [...m, { role: "user", content, createdAt: new Date().toISOString() }]);
     setBusy(true);
@@ -57,10 +78,9 @@ export function AiPanel({
     }
   }
 
-  const [sheetOpen, setSheetOpen] = useState(false);
   const renderBody = () => (
-    <>
-      <div className="flex items-center justify-between px-4 pb-2 pt-4">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center justify-between px-4 pb-2 pt-4">
         <div className="flex items-center gap-2 text-[15px] font-semibold">
           <Sparkles className="size-[18px] fill-[#4a3bd4] text-[#4a3bd4]" /> Applykar AI
         </div>
@@ -82,7 +102,7 @@ export function AiPanel({
           </PopoverContent>
         </Popover>
       </div>
-      <div className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-3">
+      <div ref={listRef} className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-3">
         <div className="flex items-center gap-3 py-1">
           <div className="grid size-11 shrink-0 place-items-center rounded-full bg-[#efeafe] text-[20px]">🤖</div>
           <p className="text-[13px] font-medium leading-snug">
@@ -128,22 +148,22 @@ export function AiPanel({
             </button>
           ))}
         </div>
-        <div ref={end} />
+        <div />
       </div>
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void send(text);
         }}
-        className="m-3 flex items-center gap-2 rounded-xl border border-input bg-white py-1.5 pl-3 pr-1.5 shadow-sm"
+        className="m-3 flex shrink-0 items-center gap-2 rounded-xl border border-input bg-white py-1.5 pl-3 pr-1.5 shadow-sm"
       >
         <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask anything..." className="h-9 flex-1 bg-transparent text-[13px] outline-none" />
         <button type="submit" disabled={busy} aria-label="Send" className="grid size-9 place-items-center rounded-full bg-primary text-white disabled:opacity-60">
           <SendHorizontal className="size-4" />
         </button>
       </form>
-      {engine && engine.startsWith("rules") ? <p className="-mt-1 px-4 pb-2 text-[10.5px] text-muted-foreground">Smart rules mode · {engine.replace(/^rules \(?/, "").replace(/\)$/, "") || "AI off"}</p> : null}
-    </>
+      {engine && engine.startsWith("rules") ? <p className="-mt-1 shrink-0 px-4 pb-2 text-[10.5px] text-muted-foreground">Smart rules mode · {engine.replace(/^rules \(?/, "").replace(/\)$/, "") || "AI off"}</p> : null}
+    </div>
   );
 
   return (
@@ -158,7 +178,7 @@ export function AiPanel({
         <Sparkles className="size-6 fill-white" />
       </button>
       <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
-        <SheetContent side="bottom" showCloseButton className="h-[min(92vh,760px)] gap-0 p-0 lg:hidden">
+        <SheetContent side="bottom" showCloseButton className="h-[min(92vh,760px)] gap-0 overflow-hidden p-0 lg:hidden">
           <SheetTitle className="sr-only">Applykar AI</SheetTitle>
           <div className="flex h-full min-h-0 flex-col bg-white">{renderBody()}</div>
         </SheetContent>
