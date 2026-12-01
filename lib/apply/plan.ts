@@ -132,6 +132,8 @@ export function planForm(questions: FormQuestion[], answers: AnswerRecord[], app
     const rule = ruleAnswer(label, question.options, (key) => savedValue(answers, key));
     if (rule) {
       if ("skip" in rule) continue;
+      // Approved auto-agree items: accept the required ones; optional consents (marketing texts, …) stay unticked.
+      if ("value" in rule && rule.agree && !question.required) continue;
       const value = "value" in rule ? matchOption(rule.value, question.options) : null;
       if (value) planned.push({ id: question.id, label, value, kind: question.kind === "choice" ? "choice" : "text" });
       else {

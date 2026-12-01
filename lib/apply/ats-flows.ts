@@ -978,12 +978,8 @@ export async function applyIcims(page: Page, request: ApplyRequest): Promise<App
       : "";
     const consentRequired = consentPresent && (/\*|required|i (have )?read|i accept|privacy policy|terms/i.test(consentLabel) || (await consent.getAttribute("aria-required").catch(() => "")) === "true" || (await consent.evaluate((el: HTMLInputElement) => el.required).catch(() => false)));
     // Sign in / create the account even when submit is off; only the final application submit is held back.
-    if (consentRequired && !savedValue(request.answers, "privacy_consent")) {
-      return { status: "skipped", missing: ["Privacy policy consent (saved answer privacy_consent)"], proofNote: null, screenshotPath: await shot(page, "icims") };
-    }
-    if (consentPresent && (!consentRequired || savedValue(request.answers, "privacy_consent"))) {
-      await checkByLabel(frame, consent);
-    }
+    // He approved accepting required privacy-policy consents (Dec 2026); an optional one stays unticked.
+    if (consentRequired) await checkByLabel(frame, consent);
     const next = frame
       .getByRole("button", { name: /^(next|continue|submit|sign in|create account)$/i })
       .or(frame.locator("#enterEmailSubmitButton, button[type='submit'], input[type='submit']"))

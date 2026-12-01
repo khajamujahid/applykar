@@ -8,7 +8,38 @@
  *  - { skip: true }: a conditional follow-up that does not apply to him; leave it blank and do not block.
  *  - { value }: the answer, mapped to the form's options by the caller.
  */
-export type RuleResult = { leave: true; reason?: string } | { skip: true } | { value: string } | null;
+export type RuleResult = { leave: true; reason?: string } | { skip: true } | { value: string; agree?: true } | null;
+
+/**
+ * Plain agreements he approved Applykar to accept for him (Dec 2026): terms, privacy notices, data/recording consent,
+ * "the information is accurate" certifications, confidentiality and EEO acknowledgments, and e-signatures (his legal
+ * name, today's date). Never for criminal/background history or checks, disability/veteran/demographics, birth or
+ * citizenship documents, or anything that is more than a plain "I agree".
+ */
+const NOT_PLAIN = /convict|felon|criminal|arrest|misdemeanor|pleaded|guilty|background (check|screen|investigation)|drug (test|screen)|disabilit|veteran|gender|race|ethnic|hispanic|sexual orientation|pronoun|citizen|birth|passport|visa|immigration|sponsor|social security|ssn|salary|compensation|relocat|smoke.?free|tobacco|piercing|tattoo|dress code|non-?compete/i;
+const AGREE_OPT = /^(yes|i agree|agree|i accept|accept|i acknowledge|acknowledged?|i understand|understood|i certify|certified|i confirm|confirm(ed)?|i consent|consent|i have read|i've read|true|i attest|signed)\b/i;
+const NOT_AGREE_OPT = /\b(not|no|disagree|decline|don'?t|do not|refuse|withdraw)\b/i;
+
+function today(): string {
+  const now = new Date();
+  return `${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}/${now.getFullYear()}`;
+}
+
+/** The agreeing answer for a plain agreement, or null when the form offers no clear "I agree". */
+export function agreeAnswer(q: string, opts: string[], saved: (key: string) => string | null): RuleResult {
+  if (NOT_PLAIN.test(q)) return null;
+  if (opts.length === 1) return NOT_AGREE_OPT.test(opts[0]!) && !/^i (have read|agree|acknowledge|understand|certify|accept)/i.test(opts[0]!) ? null : { value: opts[0]!, agree: true };
+  if (opts.length) {
+    const yes = opts.find((o) => AGREE_OPT.test(o.trim()) && !NOT_AGREE_OPT.test(o.replace(AGREE_OPT, "")));
+    return yes ? { value: yes, agree: true } : null;
+  }
+  // A typed field: the date beside a signature is today's date; a signature / name box takes his legal name.
+  const name = saved("legal_name");
+  if (/\bdate\b/i.test(q) && !/birth|start|availab/i.test(q) && !/name/i.test(q)) return { value: today(), agree: true };
+  if (/initials/i.test(q)) return name ? { value: name.split(/\s+/).map((p) => p[0]!.toUpperCase()).join(""), agree: true } : null;
+  if (/signature|sign|\bname\b/i.test(q)) return name ? { value: name, agree: true } : null;
+  return { value: "I agree", agree: true };
+}
 
 const NON_US =
   /\b(canada|canadian|united kingdom|u\.k\.|\buk\b|britain|british|england|scotland|wales|ireland|europe|european|\beu\b|eea|india|mexico|australia|new zealand|germany|france|netherlands|spain|brazil|singapore|japan|latam|latin america|philippines|poland|portugal|israel|argentina|colombia|costa rica|uruguay|chile|toronto|vancouver|montreal|ottawa|calgary|london|dublin|berlin, germany|amsterdam|paris|madrid|bangalore|bengaluru|hyderabad|mumbai|delhi|gurgaon|pune|sydney|melbourne|tel aviv|warsaw|krakow|lisbon|sao paulo)\b/i;
@@ -24,14 +55,18 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   const opts = options.map((o) => o.trim()).filter(Boolean);
 
   // Legal statements and identity details only he can give (Needs you, with the reason shown).
+  // Approved plain agreements: answered with "I agree" / Yes (still Needs you when the form has no clear agree option).
+  const agreeOr = (reason: string): RuleResult => agreeAnswer(q, opts, saved) ?? { leave: true, reason };
+  const plain = !NOT_PLAIN.test(q);
+  if (plain && /i hereby (declare|certify|affirm)|declare that (the|all) (information|statements)|i certify|certify that|\battest|under penalty/i.test(q)) return agreeOr("legal certification with no clear agree option");
+  if (plain && /^legal agreements?$|terms (and|&) conditions|terms of (use|service)|i agree to the (terms|privacy)|legal (agreement|terms)/i.test(q)) return agreeOr("legal agreement with no clear agree option");
+  if (plain && /\bccpa\b|notice at collection|privacy notification|california (consumer )?privacy/i.test(q)) return agreeOr("privacy notice with no clear agree option");
+  if (plain && /equal (employment )?opportunity employer/i.test(q) && /acknowledg|agree|understand|confirm/i.test(q)) return agreeOr("EEO acknowledgment with no clear agree option");
   if (/i hereby (declare|certify|affirm)|declare that (the|all) (information|statements)|i certify|certify that|\battest|under penalty/i.test(q)) return { leave: true, reason: "legal certification you must make yourself" };
-  if (/^legal agreements?$|terms (and|&) conditions|i agree to the (terms|privacy)|legal (agreement|terms)/i.test(q)) return { leave: true, reason: "legal agreement for you to accept" };
-  if (/\bccpa\b|notice at collection|privacy notification|california (consumer )?privacy/i.test(q)) return { leave: true, reason: "privacy notice consent (CCPA)" };
-  if (/equal (employment )?opportunity employer/i.test(q) && /acknowledg|agree|understand|confirm/i.test(q)) return { leave: true, reason: "EEO acknowledgment" };
   if (/country of (your )?birth|place of birth|birth ?country|countries (of which|where) you (are|hold) (a )?citizen|list (all )?(of )?(your )?(countries of )?citizenships?|all countries .{0,30}citizen/i.test(q)) return { leave: true, reason: "birth country / citizenship details" };
 
   // B6/B7: signatures and the date that goes with them are his to sign.
-  if (/signature|\be-?sign\b|sign (here|below)|sign your name|electronically sign/i.test(q) || (/today['’]?s date/i.test(q) && !/\?/.test(q))) return { leave: true, reason: "signature" };
+  if (/signature|\be-?sign\b|sign (here|below)|sign your name|electronically sign/i.test(q) || (/today['’]?s date/i.test(q) && !/\?/.test(q))) return agreeOr("signature (no saved legal name)");
   if (/background (check|screen|investigation)/i.test(q) && /authori[sz]|agree|consent|acknowledg|permission/i.test(q)) return { leave: true, reason: "background check consent" };
   // #32: HCP / prescriber transfer-of-value tracking (Abbott etc.): he is a software engineer, not a clinician.
   if (/health ?care professionals?|\bHCPs?\b|licensed prescriber|transfers? of value/i.test(q) && /physician|prescriber|none of the above/i.test(`${q} ${opts.join(" ")}`)) {
@@ -58,11 +93,12 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   // #42: employer conduct policies (smoke-free, drug-free, dress / appearance) are his to accept.
   if (/smoke.?free|tobacco.?free|drug.?free|appearance|dress code|piercing|tattoo/i.test(q) && /polic|abide|agree|comply|acknowledg|able to/i.test(q)) return { leave: true, reason: "employer policy acknowledgment" };
   // B5: consent to texts, data processing, background checks, call recording.
-  if (/\bconsent\b|text messag|\bsms\b|receive texts|opt.?in to (text|messages)|record(ing|ed)? (of )?(the |this |your )?(interview|call|conversation)|(interview|call)s? (may|will) be recorded/i.test(q)) return { leave: true, reason: "consent (texts / recording)" };
-  if (/privacy (notice|policy|statement)/i.test(q) && /read|agree|acknowledg|accept|understand/i.test(q)) return { leave: true, reason: "privacy consent" };
+  if (/background (check|screen|investigation)/i.test(q) && /authori[sz]|agree|consent|acknowledg|permission/i.test(q)) return { leave: true, reason: "background check consent" };
+  if (/\bconsent\b|text messag|\bsms\b|receive texts|opt.?in to (text|messages)|record(ing|ed)? (of )?(the |this |your )?(interview|call|conversation)|(interview|call)s? (may|will) be recorded/i.test(q)) return agreeOr("consent with no clear agree option");
+  if (/privacy (notice|policy|statement)/i.test(q) && /read|agree|acknowledg|accept|understand/i.test(q)) return agreeOr("privacy notice with no clear agree option");
   if (/background (check|screen|investigation)/i.test(q) && /authori[sz]|agree|consent|acknowledg|permission/i.test(q)) return { leave: true, reason: "background check consent" };
   // ATS #5: confidentiality / non-disclosure attestation ("I agree that I will not disclose…").
-  if (/i agree that i will not disclose|will not (disclose|use).{0,80}confidential|confidential (or|and) proprietary information/i.test(q)) return { leave: true, reason: "confidentiality attestation" };
+  if (/i agree that i will not disclose|will not (disclose|use).{0,80}confidential|confidential (or|and) proprietary information/i.test(q)) return agreeOr("confidentiality acknowledgment with no clear agree option");
 
   // B8: inverted age question ("If you are under 18 …"). He is an adult.
   if (/\b(under|younger than|less than) (the age of )?18\b|\bif you are a minor\b/i.test(q)) {

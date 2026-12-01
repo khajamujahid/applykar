@@ -15,12 +15,12 @@ const plan = (label: string, options: string[] = []) =>
   ]);
 
 describe("answer rules (tester bugs)", () => {
-  it("leaves signatures, consent and confidentiality attestations for him", () => {
-    expect(plan("Electronic Signature").missing).toHaveLength(1);
-    expect(plan("Today's Date (signature date)").missing).toHaveLength(1);
-    expect(plan("I consent to be contacted via text messages for this job.").missing).toHaveLength(1);
+  it("signs, dates and accepts approved agreements; leaves background checks for him", () => {
+    expect(plan("Electronic Signature").answers[0]?.value).toBe("Khaja Mujahiddin Mohammed");
+    expect(plan("Today's Date (signature date)").answers[0]?.value).toMatch(/^\d{2}\/\d{2}\/\d{4}$/);
+    expect(plan("I consent to be contacted via text messages for this job.", ["Yes", "No"]).answers[0]?.value).toBe("Yes");
     expect(ans("I consent to a background check and drug screening if an offer is made.", ["Yes", "No"])).toMatchObject({ leave: true });
-    expect(ans("I agree that I will not disclose or use, while interviewing with or employed by GE Aerospace, any confidential or proprietary information of others", ["Yes", "No"])).toMatchObject({ leave: true });
+    expect(ans("I agree that I will not disclose or use, while interviewing with or employed by GE Aerospace, any confidential or proprietary information of others", ["Yes", "No"])).toEqual({ value: "Yes", agree: true });
   });
   it("answers the inverted under-18 question as an adult", () => {
     expect(plan("If you are under 18 years of age, can you provide required proof of your eligibility to work?", ["Yes", "No", "I am 18 or older"]).answers[0]?.value).toBe("I am 18 or older");
@@ -82,14 +82,15 @@ describe("ATS phase 2 answers", () => {
     expect(ans("This is a hybrid role in Pittsburgh, PA. Please confirm how you will be able to meet this requirement.")).toEqual({ value: "Yes - I am open to relocating and can meet the hybrid/onsite schedule." });
     expect(ans("What is your preferred work location?", ["Austin, TX", "Remote", "Dallas, TX"])).toEqual({ value: "Remote" });
   });
-  it("leaves legal items for him with a reason", () => {
-    expect(ans("I hereby declare that the information provided is true and accurate")).toMatchObject({ leave: true });
-    expect(ans("Legal Agreements")).toMatchObject({ leave: true, reason: "legal agreement for you to accept" });
-    expect(ans("CCPA Notification")).toMatchObject({ leave: true });
-    expect(ans("I acknowledge that Berkshire Grey is an Equal Opportunity Employer")).toMatchObject({ leave: true });
+  it("accepts plain legal agreements; leaves birth country for him", () => {
+    expect(ans("I hereby declare that the information provided is true and accurate", ["I agree"])).toEqual({ value: "I agree", agree: true });
+    expect(ans("Legal Agreements", ["I Agree", "I Do Not Agree"])).toEqual({ value: "I Agree", agree: true });
+    expect(ans("CCPA Notification", ["I acknowledge"])).toEqual({ value: "I acknowledge", agree: true });
+    expect(ans("I acknowledge that Berkshire Grey is an Equal Opportunity Employer", ["Yes", "No"])).toEqual({ value: "Yes", agree: true });
     expect(ans("What is the Country of your birth?")).toMatchObject({ leave: true });
-    const p = plan("By clicking Submit I certify that all statements made in this application are true and complete.");
-    expect(p.needsYou?.[0]?.reason).toBe("legal certification you must make yourself");
+    const p = plan("By clicking Submit I certify that all statements made in this application are true and complete.", ["By clicking Submit I certify that all statements made in this application are true and complete."]);
+    expect(p.ready).toBe(true);
+    expect(p.needsYou).toEqual([]);
   });
 });
 
