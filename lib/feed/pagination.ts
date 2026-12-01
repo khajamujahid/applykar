@@ -34,3 +34,22 @@ export function shouldShowMore(
   if (shown < total) return true;
   return totalCapped && shown < FEED_LIMIT_CAP;
 }
+
+/**
+ * When the SQL fetch is exhausted, prefer the in-memory post-filter length (listing filters,
+ * any residual hard filters) so the advertised total matches cards that can actually be shown.
+ * If the fetch was limited, keep the SQL count (which must already include SQL hard filters).
+ */
+export function visibleFeedTotal(input: {
+  sqlCount: number;
+  sqlCapped?: boolean;
+  fetched: number;
+  fetchLimit: number;
+  afterFilters: number;
+}): { total: number; capped: boolean } {
+  const capped = Boolean(input.sqlCapped);
+  if (!capped && input.fetched < input.fetchLimit) {
+    return { total: input.afterFilters, capped: false };
+  }
+  return { total: input.sqlCount, capped };
+}

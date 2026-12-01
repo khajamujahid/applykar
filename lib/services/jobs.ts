@@ -1,7 +1,8 @@
 import { and, eq, ilike, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { JobFilters, JobSource, ProfileRecord, ScoredJob, Seniority, Workplace } from "@/lib/domain";
 import { formatSalary } from "@/lib/domain";
-import { feedFetchLimit, feedPageSize } from "@/lib/feed/pagination";
+import { hardFilterWhere } from "@/lib/feed/hard-filters";
+import { feedFetchLimit, feedPageSize, visibleFeedTotal } from "@/lib/feed/pagination";
 import { getDb } from "@/lib/db/client";
 import { applications, jobStates, jobs } from "@/lib/db/schema";
 import { jobTypeOf, matchesListing } from "@/lib/feed/listing";
@@ -175,7 +176,7 @@ export async function searchJobs(profileId: string, filters: JobFilters = {}, op
   if (!(filters.includeNonUs ?? !profile.usaOnly)) jobWhere.push(sql`${jobs.usScope} <> 'non_us'`);
   if (!(filters.includeW2Only ?? !profile.skipW2Only)) jobWhere.push(eq(jobs.w2Only, false));
   if (filters.workplace?.length) jobWhere.push(inArray(jobs.workplace, filters.workplace));
-  if (filters.yoeMax) jobWhere.push(sql`(${jobs.yoeMin} IS NULL OR ${jobs.yoeMin} <= ${filters.yoeMax})`);
+  jobWhere.push(...hardFilterWhere(profile, filters));
   if (filters.near) {
     const term = `%${filters.near.replace(/[%_]/g, "")}%`;
     jobWhere.push(sql`(${jobs.locationRaw} ILIKE ${term} OR ${jobs.city} ILIKE ${term} OR ${jobs.region} ILIKE ${term})`);
@@ -222,7 +223,14 @@ export async function searchJobs(profileId: string, filters: JobFilters = {}, op
         ? (b.postedAt ?? "").localeCompare(a.postedAt ?? "") || b.score - a.score
         : b.score - a.score || (b.postedAt ?? "").localeCompare(a.postedAt ?? ""),
     );
-  return { jobs: scored.slice(0, pageSize), total: counts.total, newSinceVisit: counts.fresh, totalCapped: counts.capped };
+  const reconciled = visibleFeedTotal({
+    sqlCount: counts.total,
+    sqlCapped: counts.capped,
+    fetched: rows.length,
+    fetchLimit,
+    afterFilters: scored.length,
+  });
+  return { jobs: scored.slice(0, pageSize), total: reconciled.total, newSinceVisit: counts.fresh, totalCapped: reconciled.capped };
 }
 
 /**

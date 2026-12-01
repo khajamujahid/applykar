@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import { applyUrlKey, dedupeKey, markDuplicates } from "@/lib/dedupe";
 import { detectUsScope, detectWorkplace, parseSalary } from "@/lib/enrich/rules";
 import { isTitleRelevant, keepUsJob, titleRelevantPredicate } from "@/lib/feed/relevance";
-import { FEED_PAGE_SIZE, FEED_SCORE_WINDOW, feedFetchLimit, feedPageSize, nextFeedLimit, shouldShowMore } from "@/lib/feed/pagination";
+import { hardFilterWhere } from "@/lib/feed/hard-filters";
+import { FEED_PAGE_SIZE, FEED_SCORE_WINDOW, feedFetchLimit, feedPageSize, nextFeedLimit, shouldShowMore, visibleFeedTotal } from "@/lib/feed/pagination";
 import { salaryAdjustment, scoreJob } from "@/lib/fit/score";
 import { defaultProfile } from "@/lib/profile/defaults";
-import type { ProfileRecord, ScoredJob } from "@/lib/domain";
+import type { ProfileRecord, ScoredJob, Seniority } from "@/lib/domain";
 import { parseHimalayas, parseHnComments, parseJobicy, parseRemoteOk } from "@/lib/sources/public";
 import { workdayJobDetailUrl } from "@/lib/sources/more";
 
@@ -185,6 +186,42 @@ describe("BUG-14 feed pagination", () => {
     expect(shouldShowMore(160, 160, 6713)).toBe(true);
     expect(shouldShowMore(6713, 6720, 6713)).toBe(false);
     expect(shouldShowMore(10000, 10000, 10000, true)).toBe(false);
+  });
+});
+
+describe("BUG-15 feed count matches showable cards", () => {
+  const defaultProfile = { includeLeadership: false, seniorityFilters: [] as Seniority[], yoeMax: null as number | null, locations: [] as string[] };
+
+  it("pushes leadership (and other hard filters) into SQL unless leadership is included", () => {
+    expect(hardFilterWhere(defaultProfile).length).toBe(1);
+    expect(hardFilterWhere({ ...defaultProfile, includeLeadership: true }).length).toBe(0);
+    expect(hardFilterWhere(defaultProfile, { includeLeadership: true }).length).toBe(0);
+    expect(hardFilterWhere({ ...defaultProfile, yoeMax: 8, locations: ["Remote"] }).length).toBe(3);
+    expect(hardFilterWhere(defaultProfile, { c2cOnly: true, hasSalary: true, seniority: ["senior"] }).length).toBe(4);
+  });
+
+  it("reconciles the advertised total to the post-filter length once the SQL fetch is exhausted", () => {
+    // Default Past-week: countFeed advertised 6,645 but passesHardFilters dropped ~254, so ?n=6725 stuck at 6,391 with Show more still visible.
+    const end = visibleFeedTotal({ sqlCount: 6645, fetched: 6645, fetchLimit: 6805, afterFilters: 6391 });
+    expect(end).toEqual({ total: 6391, capped: false });
+    expect(shouldShowMore(6391, 6725, end.total, end.capped)).toBe(false);
+    expect(shouldShowMore(6391, 6391, end.total, end.capped)).toBe(false);
+
+    // Mid-feed: SQL already includes hard filters, fetch is limited, keep the SQL count and Show more.
+    const mid = visibleFeedTotal({ sqlCount: 6391, fetched: 4000, fetchLimit: 4000, afterFilters: 4000 });
+    expect(mid).toEqual({ total: 6391, capped: false });
+    expect(shouldShowMore(80, 80, mid.total, mid.capped)).toBe(true);
+    expect(shouldShowMore(160, 160, mid.total, mid.capped)).toBe(true);
+
+    // Modest keyword filter that already exhausted in SQL.
+    const keyword = visibleFeedTotal({ sqlCount: 306, fetched: 306, fetchLimit: 4000, afterFilters: 306 });
+    expect(keyword.total).toBe(306);
+    expect(shouldShowMore(306, 400, keyword.total)).toBe(false);
+
+    // Residual in-memory listing filters after a complete fetch.
+    const listing = visibleFeedTotal({ sqlCount: 200, fetched: 200, fetchLimit: 280, afterFilters: 180 });
+    expect(listing.total).toBe(180);
+    expect(shouldShowMore(180, 200, listing.total)).toBe(false);
   });
 });
 
