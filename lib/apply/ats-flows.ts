@@ -551,6 +551,18 @@ async function fillWorkdayHistory(page: Page, request: ApplyRequest) {
       // Typeahead picks sometimes don't stick (GE); check "1 item selected" and try once more.
       const schoolSet = async () => /[1-9] items? selected/i.test((await schoolBox.innerText().catch(() => "")) || "") || Boolean(((await school.inputValue().catch(() => "")) || "").trim() && !(await schoolBox.locator("[data-automation-id='multiSelectContainer']").count()));
       if (process.env.APPLY_DEBUG) console.log("school state", await school.count(), await schoolSet(), JSON.stringify(((await schoolBox.innerText().catch(() => "")) || "").slice(0, 80)), JSON.stringify(await school.inputValue().catch(() => "?")));
+      // #64: a school left on the Workday account from an earlier application is replaced with the resume's school.
+      const univLow = edu.university.toLowerCase().replace(/\s+/g, " ").trim();
+      if (univLow && (await schoolSet())) {
+        const shownSchool = (((await schoolBox.locator("[data-automation-id='selectedItem']").allInnerTexts().catch(() => [] as string[])).join(" ")) || (await school.inputValue().catch(() => "")) || "").toLowerCase().replace(/\s+/g, " ").trim();
+        if (shownSchool && !shownSchool.includes(univLow) && !/^(other|not listed)/.test(shownSchool)) {
+          if (process.env.APPLY_DEBUG) console.log("school replace", JSON.stringify(shownSchool));
+          const del = schoolBox.locator("[data-automation-id='DELETE_charm'], [data-automation-id='selectedItem'] [role='button'], [data-automation-id='selectedItem'] button");
+          for (let i = 0; i < 3 && (await del.count().catch(() => 0)) > 0; i++) await del.first().click({ force: true }).catch(() => undefined);
+          await school.fill("").catch(() => undefined);
+          await page.waitForTimeout(400);
+        }
+      }
       for (let attempt = 0; attempt < 2 && (await school.count()) > 0 && !(await schoolSet()); attempt++) {
         await school.fill("").catch(() => undefined);
         await school.click({ force: true }).catch(() => undefined);
@@ -561,7 +573,8 @@ async function fillWorkdayHistory(page: Page, request: ApplyRequest) {
         await options.first().waitFor({ timeout: 4_000 }).catch(() => undefined);
         const texts = (await options.allInnerTexts().catch(() => [] as string[])).map((t) => t.trim());
         if (process.env.APPLY_DEBUG) console.log("school options", texts.slice(0, 10), await page.locator("[data-automation-id='promptOption'], [role='option']").count());
-        let pick = matchOption(edu.university, texts) ?? texts.find((t) => /^other|^not listed/i.test(t));
+        // Only the resume's own school (fuzzy matching picked another "… University"), else Workday's "Other".
+        let pick = texts.find((t) => t.toLowerCase().replace(/\s+/g, " ").trim() === univLow) ?? texts.find((t) => t.toLowerCase().includes(univLow)) ?? texts.find((t) => /^other|^not listed/i.test(t));
         if (pick) await options.nth(texts.indexOf(pick)).click({ force: true }).catch(() => undefined);
         else {
           // School not in the tenant's list: Workday asks for "Other".
@@ -576,6 +589,7 @@ async function fillWorkdayHistory(page: Page, request: ApplyRequest) {
             if (pick) break;
           }
           if (process.env.APPLY_DEBUG) console.log("school other options", more.slice(0, 10));
+          if (!pick) (request as { schoolNotListed?: string }).schoolNotListed = edu.university;
           if (pick) await options.nth(more.indexOf(pick)).click({ force: true }).catch(() => undefined);
         }
         await page.waitForTimeout(800);
@@ -730,6 +744,10 @@ async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<strin
     const j = missing.findIndex((m, k) => k !== i && base(m) === base(missing[i]));
     const mine = /\(Needs you:/.test(missing[i]), theirs = j >= 0 && /\(Needs you:/.test(missing[j]);
     if (j >= 0 && (!mine || (theirs && j < i))) missing.splice(i, 1);
+  }
+  const notListed = (request as { schoolNotListed?: string }).schoolNotListed;
+  for (let i = 0; i < missing.length; i++) {
+    if (notListed && /school or university|^school\b|error-school/i.test(missing[i]) && !/Needs you/.test(missing[i])) missing[i] = `School or University (Needs you: "${notListed}" is not in this employer's school list and it has no "Other")`;
   }
   const noDisability = !savedValue(request.answers, "eeo_disability");
   for (let i = 0; i < missing.length; i++) {
