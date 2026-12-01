@@ -935,6 +935,8 @@ export async function applyWorkday(page: Page, request: ApplyRequest): Promise<A
       errors = useful.length ? useful : ["Errors Found"];
     }
     if (errors.length) {
+      const notListed = (request as { schoolNotListed?: string }).schoolNotListed;
+      if (notListed) errors = errors.map((e) => (/school or university|school/i.test(e) ? `School or University (Needs you: "${notListed}" is not in this employer's school list and it has no "Other")` : e));
       return { status: "skipped", missing: errors, proofNote: "Workday rejected the step.", screenshotPath: await shot(page, "workday") };
     }
     if (isSubmit) {
