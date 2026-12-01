@@ -143,7 +143,8 @@ export function planForm(questions: FormQuestion[], answers: AnswerRecord[], app
     }
     const found = answerFor(label, answers, applicant);
     // Skill/role-specific years and previous-employer questions are answered from the resume, not the generic saved value.
-    const resumeFirst = auto && (found.key === "years_experience" ? SKILL_YEARS_RE.test(label) : PREV_EMPLOYER_RE.test(label) || (found.key?.startsWith("q_") === true && /which (one|ones)|if so,? which/i.test(label)));
+    // #57/#60: the highest degree comes from the active profile's resume, not the saved default.
+    const resumeFirst = auto && (found.key === "education_highest" ? true : found.key === "years_experience" ? SKILL_YEARS_RE.test(label) : PREV_EMPLOYER_RE.test(label) || (found.key?.startsWith("q_") === true && /which (one|ones)|if so,? which/i.test(label)));
     const fromResume = resumeFirst ? auto!(label, question.options, question.kind === "choice" ? "choice" : "text") : null;
     const raw = fromResume ?? found.value;
     let matched = raw ? matchOption(raw, question.options) : null;

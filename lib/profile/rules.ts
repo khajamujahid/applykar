@@ -135,6 +135,8 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
     return opts.length ? { value: firstNo(opts) ?? "No" } : { value: "No" };
   }
   // ATS #7: has not bid on programs against this employer.
+  // Never served: "Are you transitioning out of the military? If so, when…" is No, not an EEO decline (#57).
+  if (/transition(ing)? (out of|from) the military|separating from (the )?military|leaving (active duty|the military)/i.test(q)) return { value: opts.length ? (firstNo(opts) ?? "No") : "No" };
   if (/(bid|proposal|capture|competition).{0,120}competitor|competitor.{0,120}(bid|proposal|capture)/i.test(q)) return { value: opts.length ? (firstNo(opts) ?? "No") : "No" };
 
   // ATS #6/#8: export control / U.S. Person. As a U.S. lawful permanent resident he is a U.S. Person.

@@ -58,7 +58,7 @@
     { key: "previous_worker", pattern: /previously (been )?(employed|worked)|former employee|current or former|worked (for|at|with) .{0,60}(before|previously)|ever (been )?(employed|worked) (by|for|at)|been employed by .{0,60}before|have you worked (for|at)/i },
     { key: "currently_employed", pattern: /currently employed|presently employed|are you (currently )?employed|current employment status/i },
     { key: "dual_employment", pattern: /dual employment|two companies at the same time|working for two (companies|employers)|second job|other employment at the same time/i },
-    { key: "related_to_employee", pattern: /related to (an?y? )?(current )?(employee|anyone)|relatives?|family members?.{0,40}(employ|work)/i },
+    { key: "related_to_employee", pattern: /related to (an?y? )?(current )?(employee|anyone)|\brelatives?\b(?!\s+experience)|family members?.{0,40}(employ|work)/i },
     { key: "non_compete", pattern: /non-?compete|non-?solicit|restrictive covenant|agreement.{0,60}(prevent|restrict|limit)|bound by/i },
     { key: "criminal_conviction", pattern: /convicted|conviction|felony|misdemeanor|criminal/i },
     { key: "background_check_consent", pattern: /background (check|screen|investigation)|drug (test|screen)/i },

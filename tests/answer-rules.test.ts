@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { defaultAnswers } from "@/lib/profile/defaults";
 import { planForm, type FormQuestion } from "@/lib/apply/plan";
 import { pickYearsBand } from "@/lib/profile/auto-answer";
 import { matchOption } from "@/lib/profile/answer-catalog";
@@ -203,5 +204,20 @@ describe("NGC competitor question mentioning today's date (#7)", () => {
     const { ruleAnswer } = await import("../lib/profile/rules");
     const q = "1. In the past three years from today’s date, have you been employed by a private sector organization/company & personally participated in a bid, proposal, capture, or competition for any program(s) in which Northrop Grumman may be/has been a competitor?";
     expect(ruleAnswer(q, ["Yes", "No"], () => null)).toEqual({ value: "No" });
+  });
+});
+
+describe("Round 8: education from resume, relative experience, military transition (#57/#60)", () => {
+  const answers = defaultAnswers() as never;
+  it("highest education comes from the resume draft, not the saved default", () => {
+    const q: FormQuestion[] = [{ id: "o", label: "What is the highest level of education you have completed?", required: true, kind: "choice", options: ["High school or equivalent", "Bachelor's", "Master's"] }];
+    expect(planForm(q, answers, undefined, () => "Bachelor's").answers[0]?.value).toBe("Bachelor's");
+  });
+  it("'years of relative experience' is not the related-to-employee question", () => {
+    const q: FormQuestion[] = [{ id: "y", label: "How many years of relative experience do you have pertaining to this position?", required: true, kind: "text", options: [] }];
+    expect(planForm(q, answers, { name: "A T", email: "a@b.c", yearsExperience: 6 }, () => "6").answers[0]?.value).toBe("6");
+  });
+  it("transitioning out of the military is No", () => {
+    expect(ruleAnswer("Are you transitioning out of the military? If so, when are you able to start a new position?", [], () => null)).toEqual({ value: "No" });
   });
 });
