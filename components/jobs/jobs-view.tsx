@@ -12,6 +12,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import type { ApplicationStatus, JobFilters, JobType, ScoredJob, Workplace } from "@/lib/domain";
 import { JOB_TYPE_LABEL } from "@/lib/domain";
 import { POSTED_OPTIONS, filtersToQuery } from "@/lib/filters";
+import { nextFeedLimit, shouldShowMore } from "@/lib/feed/pagination";
 
 export type CardStatus = { id?: string; status: ApplicationStatus; missing?: number };
 
@@ -227,11 +228,11 @@ export function JobsView({
               }}
             />
           ))}
-          {jobs.length >= (filters.limit ?? 60) ? (
+          {shouldShowMore(jobs.length, filters.limit, total, totalCapped) ? (
             <div className="flex justify-center py-3">
               <button
                 type="button"
-                onClick={() => startTransition(() => router.push(`${pathname}${filtersToQuery({ ...filters, limit: (filters.limit ?? 60) + 60 })}`, { scroll: false }))}
+                onClick={() => startTransition(() => router.push(`${pathname}${filtersToQuery({ ...filters, limit: nextFeedLimit(filters.limit) })}`, { scroll: false }))}
                 className="rounded-lg border border-input bg-white px-4 py-2 text-[12.5px] hover:bg-muted"
               >
                 Show more jobs

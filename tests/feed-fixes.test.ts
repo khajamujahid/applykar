@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applyUrlKey, dedupeKey, markDuplicates } from "@/lib/dedupe";
 import { detectUsScope, detectWorkplace, parseSalary } from "@/lib/enrich/rules";
 import { isTitleRelevant, keepUsJob, titleRelevantPredicate } from "@/lib/feed/relevance";
+import { FEED_PAGE_SIZE, FEED_SCORE_WINDOW, feedFetchLimit, feedPageSize, nextFeedLimit, shouldShowMore } from "@/lib/feed/pagination";
 import { salaryAdjustment, scoreJob } from "@/lib/fit/score";
 import { defaultProfile } from "@/lib/profile/defaults";
 import type { ProfileRecord, ScoredJob } from "@/lib/domain";
@@ -153,6 +154,37 @@ describe("title relevance", () => {
     expect(isTitleRelevant("Software Engineer")).toBe(true);
     expect(isTitleRelevant("CNC Programmer")).toBe(false);
     expect(isTitleRelevant("Software Engineering Intern")).toBe(false);
+    expect(isTitleRelevant("Python Engineer")).toBe(true);
+    expect(isTitleRelevant("Backend Engineer")).toBe(true);
+    expect(isTitleRelevant("Machine Learning Engineer")).toBe(true);
+    expect(isTitleRelevant("Analytics Engineer")).toBe(true);
+    expect(isTitleRelevant("2028 Investment Banking Summer Analyst")).toBe(false);
+    expect(isTitleRelevant("Mechanical Engineer")).toBe(false);
+    expect(isTitleRelevant("Solution Engineer")).toBe(false);
+    expect(isTitleRelevant("Financial Analyst")).toBe(false);
+    expect(isTitleRelevant("Sales Engineer")).toBe(false);
+    expect(isTitleRelevant("Test Analyst")).toBe(false);
+  });
+});
+
+describe("BUG-14 feed pagination", () => {
+  it("defaults to 80 cards, over-fetches a 4,000 scoring window, and keeps Show more until the total runs out", () => {
+    expect(feedPageSize(undefined)).toBe(FEED_PAGE_SIZE);
+    expect(feedPageSize(80)).toBe(80);
+    expect(feedPageSize(120)).toBe(120);
+    expect(feedPageSize(10_000)).toBe(10_000);
+    expect(feedFetchLimit(80, "recommended")).toBe(FEED_SCORE_WINDOW);
+    expect(feedFetchLimit(4000, "recommended")).toBe(4080);
+    expect(nextFeedLimit(undefined)).toBe(160);
+    expect(nextFeedLimit(80)).toBe(160);
+    expect(nextFeedLimit(120)).toBe(200);
+    // A single hard-filter drop must not hide Show more or shrink the page below a full fetch.
+    expect(shouldShowMore(79, 80, 6713)).toBe(true);
+    expect(shouldShowMore(80, 80, 6713)).toBe(true);
+    expect(shouldShowMore(99, 120, 6713)).toBe(true);
+    expect(shouldShowMore(160, 160, 6713)).toBe(true);
+    expect(shouldShowMore(6713, 6720, 6713)).toBe(false);
+    expect(shouldShowMore(10000, 10000, 10000, true)).toBe(false);
   });
 });
 
@@ -262,6 +294,41 @@ describe("public source parsers", () => {
     ], "50338728")).toHaveLength(0);
   });
 
+  it("uses the Jobicy listing URL when the apply link is a bare domain", () => {
+    const [jobicy] = parseJobicy({
+      jobs: [
+        {
+          id: 12,
+          jobTitle: "Python Engineer",
+          companyName: "MagicSchool AI",
+          url: "https://jobicy.com/jobs/12-python-engineer",
+          jobGeo: "USA",
+          jobDescription: "<p>Apply at https://www.magicschool.ai</p>",
+          pubDate: "2026-11-28T00:00:00Z",
+          expiryDate: "2026-12-30T00:00:00Z",
+        },
+      ],
+    });
+    expect(jobicy?.applyUrl).toBe("https://jobicy.com/jobs/12-python-engineer");
+    expect(jobicy?.sourceUrl).toBe("https://jobicy.com/jobs/12-python-engineer");
+  });
+
+  it("drops HN comments that are only an UPDATE / no longer taking applications notice", () => {
+    expect(
+      parseHnComments(
+        [
+          {
+            objectID: "101",
+            parent_id: "50338728",
+            created_at: "2026-11-13T00:00:00Z",
+            comment_text: "UPDATE (Nov 13): We're no longer taking applications. https://example.com/job",
+          },
+        ],
+        "50338728",
+      ),
+    ).toHaveLength(0);
+  });
+
   it("builds Workday CXS detail URLs without a doubled /job segment", () => {
     expect(
       workdayJobDetailUrl(
@@ -278,7 +345,8 @@ describe("public source parsers", () => {
   it("titleRelevantPredicate matches isTitleRelevant POSIX filters", () => {
     const sql = titleRelevantPredicate("title");
     expect(sql).toContain("!~* '\\y(intern|internship|co-?op)\\y'");
-    expect(sql).toContain("~* '\\y(software|developer|engineer");
+    expect(sql).toContain("~* '\\y(software|developer|fullstack");
+    expect(sql).toContain("investment banking");
     expect(sql).not.toContain("description");
   });
 });

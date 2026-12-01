@@ -76,7 +76,7 @@ async function mapPool<T>(items: T[], limit: number, fn: (item: T) => Promise<vo
 async function fillRelevantDetails(
   jobs: NormalizedJob[],
   loader: (job: NormalizedJob) => Promise<{ descriptionText?: string; postedAt?: Date | null } | null>,
-  cap = 80,
+  cap = 150,
 ): Promise<void> {
   const targets = jobs.filter((job) => isTitleRelevant(job.title)).slice(0, cap);
   await mapPool(targets, 3, async (job) => {
@@ -362,17 +362,12 @@ export const workdayAdapter: BoardAdapter = {
     const url = `https://${host}/wday/cxs/${tenant}/${site}/jobs`;
     const all: NormalizedJob[] = [];
     const seen = new Set<string>();
-    const maxPages = Number(process.env.WORKDAY_MAX_PAGES || 8);
+    const defaultPages = Number(process.env.WORKDAY_MAX_PAGES || 8);
+    const hardMaxPages = Number(process.env.WORKDAY_HARD_MAX_PAGES || 40);
     const queries = ["", "software engineer", "data engineer", "python", "backend"];
     for (const searchText of queries) {
-      if (searchText && all.length > 0 && all.length < 80 && queries[0] === "") {
-        // After the unfiltered pass, only search when the board is large.
-      }
       let total = 0;
-      const pages = searchText ? 3 : maxPages;
-      if (searchText && total === 0 && all.length && all.length < (maxPages * 20) - 1) {
-        // We'll still run keyword pages only when the first unfiltered pass looks truncated; handled below.
-      }
+      let pages = searchText ? 3 : defaultPages;
       for (let page = 0; page < pages; page += 1) {
         const payload = await postJson(url, { limit: 20, offset: page * 20, appliedFacets: {}, searchText });
         const parsed = parseWorkday(payload, company.slug, company.name);
@@ -382,9 +377,13 @@ export const workdayAdapter: BoardAdapter = {
           seen.add(job.externalId);
           all.push(job);
         }
+        // Boards that hit the 8x20=160 cap should keep paging until total or the hard cap.
+        if (!searchText && total > pages * 20) {
+          pages = Math.min(hardMaxPages, Math.ceil(total / 20));
+        }
         if (parsed.length < 20 || (total && (page + 1) * 20 >= total)) break;
       }
-      if (!searchText && total && total <= maxPages * 20) break;
+      if (!searchText && total && total <= defaultPages * 20) break;
     }
     await fillRelevantDetails(all, async (job) => {
       const detail = asRecord(await getJson(workdayJobDetailUrl(host, tenant, site, job.applyUrl)));

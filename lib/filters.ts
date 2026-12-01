@@ -1,4 +1,5 @@
 import type { JobFilters, JobSource, JobType, Seniority, Workplace } from "@/lib/domain";
+import { FEED_LIMIT_CAP } from "@/lib/feed/pagination";
 import { JOB_SOURCES, JOB_TYPES, SENIORITIES, WORKPLACES } from "@/lib/domain";
 
 export const POSTED_OPTIONS = [
@@ -43,7 +44,7 @@ export function parseFilters(params: Params): JobFilters {
     sources: sources.length ? sources : undefined,
     postedWithinHours: postedHours,
     jobTypes: jobTypes.length ? jobTypes : undefined,
-    limit: Number.isFinite(limit) && limit > 0 ? Math.min(400, limit) : undefined,
+    limit: Number.isFinite(limit) && limit > 0 ? Math.min(FEED_LIMIT_CAP, limit) : undefined,
     c2cOnly: one(params.c2c) === "1",
     hasSalary: one(params.salary) === "1",
     includeW2Only: one(params.w2) === "1",

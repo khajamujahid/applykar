@@ -23,6 +23,21 @@ function firstHttp(text: string): string | null {
   return url;
 }
 
+/** Company homepage like https://www.magicschool.ai — not an application form. */
+export function isThinApplyUrl(url: string): boolean {
+  try {
+    const path = new URL(url).pathname.replace(/\/+$/, "");
+    return path === "";
+  } catch {
+    return true;
+  }
+}
+
+export function applyUrlOrListing(found: string | null, listingUrl: string): string {
+  if (found && !isThinApplyUrl(found)) return found;
+  return listingUrl;
+}
+
 function isUsLocation(value: string | null | undefined, restrictions?: unknown): boolean {
   if (Array.isArray(restrictions)) {
     const labels = restrictions.map((item) => String(item).toLowerCase());
@@ -103,7 +118,7 @@ export function parseJobicy(payload: unknown): NormalizedJob[] {
       region: null,
       country: "US",
       workplaceHint: workplaceHint(`${title} ${location ?? ""} ${description.slice(0, 400)}`),
-      applyUrl: firstHttp(asString(job.jobDescription) ?? "") ?? listingUrl,
+      applyUrl: applyUrlOrListing(firstHttp(asString(job.jobDescription) ?? ""), listingUrl),
       sourceUrl: listingUrl,
       postedAt,
       salary: yearly(job.salaryMin, job.salaryMax, asString(job.salaryPeriod)),
@@ -150,7 +165,25 @@ export function parseHimalayas(payload: unknown): NormalizedJob[] {
       raw: { id: listingUrl },
     });
   }
-  return parsed;
+  return parsed.filter((job) => {
+    const enriched = enrichJob({
+      title: job.title,
+      descriptionText: job.descriptionText,
+      locationRaw: job.locationRaw,
+      city: job.city,
+      region: job.region,
+      country: job.country,
+      workplaceHint: job.workplaceHint,
+      salary: job.salary,
+    });
+    return keepUsJob({
+      usScope: enriched.usScope,
+      workplace: enriched.workplace,
+      locationRaw: job.locationRaw,
+      title: job.title,
+      descriptionText: job.descriptionText,
+    });
+  });
 }
 
 function firstLine(text: string): string {
@@ -171,6 +204,7 @@ export function parseHnComments(payload: unknown, storyId: string): NormalizedJo
     const text = htmlToText(raw);
     const header = firstLine(raw);
     if (!header || header.length < 8) continue;
+    if (/^\s*update\b/i.test(header) || /no longer taking applications/i.test(header) || /no longer taking applications/i.test(text.slice(0, 400))) continue;
     const parts = header.split(/\s*[|·]\s*/).map((part) => part.trim()).filter(Boolean);
     const companyName = (parts[0] ?? header).replace(/\s*\(.*\)\s*$/, "").slice(0, 200) || "HN company";
     const title = parts[1] ?? (isTitleRelevant(header) ? header : "Software Engineer");

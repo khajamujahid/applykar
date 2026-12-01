@@ -1,6 +1,7 @@
 import { and, eq, ilike, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { JobFilters, JobSource, ProfileRecord, ScoredJob, Seniority, Workplace } from "@/lib/domain";
 import { formatSalary } from "@/lib/domain";
+import { feedFetchLimit, feedPageSize } from "@/lib/feed/pagination";
 import { getDb } from "@/lib/db/client";
 import { applications, jobStates, jobs } from "@/lib/db/schema";
 import { jobTypeOf, matchesListing } from "@/lib/feed/listing";
@@ -204,8 +205,8 @@ export async function searchJobs(profileId: string, filters: JobFilters = {}, op
       .from(jobs)
       .leftJoin(jobStates, and(eq(jobStates.jobId, jobs.id), eq(jobStates.profileId, profileId)))
       .leftJoin(applications, and(eq(applications.jobId, jobs.id), eq(applications.profileId, profileId)));
-  const pageSize = Math.min(100, Math.max(50, filters.limit ?? 80));
-  const fetchLimit = tab === "recommended" ? pageSize : Math.max(200, pageSize * 2);
+  const pageSize = feedPageSize(filters.limit);
+  const fetchLimit = feedFetchLimit(pageSize, tab);
   const [rows, counts] = await Promise.all([
     base()
       .where(and(...where))

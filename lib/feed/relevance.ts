@@ -4,16 +4,16 @@ import { detectUsScope } from "@/lib/enrich/rules";
 
 /** Postgres POSIX regex (case-insensitive via ~*). \y is a word boundary. */
 export const TITLE_RELEVANT_POSTGRES =
-  "\\y(software|developer|engineer|engineering|fullstack|full[- ]stack|front[- ]end|frontend|backend|back[- ]end|python|data(?:[- ](?:engineer|analyst|scientist|warehouse|platform|analytics|architect))?|analyst|scientist|machine[- ]learning|\\yml\\y|artificial intelligence|\\yai\\y|cloud|devops|sre|platform|infrastructure|site reliability|etl|spark|kafka|sql|postgres|aws|gcp|azure|kubernetes|dbt|snowflake|databricks|golang|typescript|node\\.?js)\\y";
+  "\\y(software|developer|fullstack|full[- ]stack|front[- ]end|frontend|backend|back[- ]end|python|data[- ](?:engineer|analyst|scientist|warehouse|platform|analytics|architect)|analytics|machine[- ]learning|\\yml\\y|artificial intelligence|devops|sre|site reliability|platform[- ]engineer|cloud[- ](?:engineer|architect|developer)|infrastructure[- ]engineer|etl|spark|kafka|postgres|kubernetes|dbt|snowflake|databricks|golang|typescript|node\\.?js)\\y";
 
 export const TITLE_NOISE_POSTGRES =
-  "\\y(cnc|machinist|machine shop|shop technician|hvac|cdl|truck driver|registered nurse|\\yrn\\y|cna|sales associate|account executive|cashier|warehouse associate|barber|cook|server)\\y";
+  "\\y(cnc|machinist|machine shop|shop technician|hvac|cdl|truck driver|registered nurse|\\yrn\\y|cna|sales associate|account executive|sales engineer|cashier|warehouse associate|barber|cook|server|investment banking|summer analyst|financial analyst|mechanical|civil engineer|structural engineer|hardware|firmware)\\y";
 
 const TITLE_RELEVANT =
-  /\b(software|developer|engineer|engineering|fullstack|full[ -]stack|front[ -]?end|backend|back[ -]end|python|data(?:[ -](?:engineer|analyst|scientist|warehouse|platform|analytics|architect))?|analyst|scientist|machine[ -]learning|\bml\b|artificial intelligence|\bai\b|cloud|devops|sre|platform|infrastructure|site reliability|etl|spark|kafka|sql|postgres|aws|gcp|azure|kubernetes|dbt|snowflake|databricks|golang|typescript|node\.?js)\b/i;
+  /\b(software|developer|fullstack|full[ -]stack|front[ -]?end|backend|back[ -]end|python|data[ -](?:engineer|analyst|scientist|warehouse|platform|analytics|architect)|analytics|machine[ -]learning|\bml\b|artificial intelligence|devops|sre|site reliability|platform engineer|cloud[ -](?:engineer|architect|developer)|infrastructure engineer|etl|spark|kafka|postgres|kubernetes|dbt|snowflake|databricks|golang|typescript|node\.?js)\b/i;
 
 const TITLE_NOISE =
-  /\b(cnc|machinist|machine shop|shop technician|hvac|cdl|truck driver|registered nurse|\brn\b|cna|sales associate|account executive|cashier|warehouse associate|barber|cook|server)\b/i;
+  /\b(cnc|machinist|machine shop|shop technician|hvac|cdl|truck driver|registered nurse|\brn\b|cna|sales associate|account executive|sales engineer|cashier|warehouse associate|barber|cook|server|investment banking|summer analyst|financial analyst|mechanical|civil engineer|structural engineer|hardware|firmware)\b/i;
 
 const TITLE_INTERN = /\b(intern|internship|co-?op)\b/i;
 
@@ -21,6 +21,7 @@ export function isTitleRelevant(title: string): boolean {
   const value = title.trim();
   if (!value) return false;
   if (TITLE_INTERN.test(value)) return false;
+  if (/\b(investment banking|summer analyst|financial analyst|mechanical|civil engineer|structural engineer|sales engineer|hardware|firmware)\b/i.test(value)) return false;
   if (TITLE_NOISE.test(value) && !/\b(software|data|python|backend|machine learning)\b/i.test(value)) return false;
   return TITLE_RELEVANT.test(value);
 }
@@ -53,9 +54,14 @@ export function withinRetainDays(postedAt: Date | null, days = 7, now = Date.now
 /** Postgres intern/co-op titles (POSIX), matching isTitleRelevant(). */
 export const TITLE_INTERN_POSTGRES = "\\y(intern|internship|co-?op)\\y";
 
+/** Always-drop titles (finance/IB/mechanical/sales/hardware), even if another keyword also matches. */
+export const TITLE_EXCLUDE_POSTGRES =
+  "\\y(investment banking|summer analyst|financial analyst|mechanical|civil engineer|structural engineer|sales engineer|hardware|firmware)\\y";
+
+
 /** SQL boolean on a title column, matching isTitleRelevant(). */
 export function titleRelevantPredicate(column = "title"): string {
-  return `(${column} !~* '${TITLE_INTERN_POSTGRES}' AND (${column} !~* '${TITLE_NOISE_POSTGRES}' OR ${column} ~* '\\y(software|data|python|backend|machine[- ]learning)\\y') AND ${column} ~* '${TITLE_RELEVANT_POSTGRES}')`;
+  return `(${column} !~* '${TITLE_INTERN_POSTGRES}' AND ${column} !~* '${TITLE_EXCLUDE_POSTGRES}' AND (${column} !~* '${TITLE_NOISE_POSTGRES}' OR ${column} ~* '\\y(software|data|python|backend|machine[- ]learning)\\y') AND ${column} ~* '${TITLE_RELEVANT_POSTGRES}')`;
 }
 
 export const TITLE_RELEVANT_PREDICATE_SQL = titleRelevantPredicate("title");

@@ -292,9 +292,17 @@ async function reenableTransientBoards(): Promise<void> {
 
 async function maintain(force = false) {
   await pool.query(`UPDATE jobs SET posted_at = first_seen_at WHERE posted_at IS NULL`);
+  // Per-source retain: HN comments stay 40 days; other sources follow retainDays (default 7).
   await pool.query(
-    `DELETE FROM jobs j WHERE COALESCE(posted_at, first_seen_at) < now() - ($1 || ' days')::interval ${LINKED}`,
+    `DELETE FROM jobs j
+     WHERE COALESCE(posted_at, first_seen_at) < now() - (CASE WHEN j.source = 'hnhiring' THEN 40 ELSE $1 END) * interval '1 day'
+       ${LINKED}`,
     [String(retainDays)],
+  );
+  await pool.query(
+    `DELETE FROM jobs j
+     WHERE j.source = 'hnhiring' AND (j.title ~* 'no longer taking applications' OR j.company_name ~* 'no longer taking applications' OR j.company_name ~* '^update\\b')
+       ${LINKED}`,
   );
   await pool.query(
     `DELETE FROM jobs j WHERE stale_at < now() - ($1 || ' days')::interval ${LINKED}`,
@@ -321,12 +329,38 @@ async function maintain(force = false) {
     FROM ranked r
     WHERE r.id = j.id AND r.keep <> j.id AND j.duplicate_of IS NULL`);
   await reenableTransientBoards();
+  // EWOR: one row per role, ignoring the city-variant spam.
+  await pool.query(`WITH ranked AS (
+      SELECT id, first_value(id) OVER (
+        PARTITION BY lower(company_name), lower(title)
+        ORDER BY length(description_text) DESC, first_seen_at
+      ) AS keep
+      FROM jobs
+      WHERE stale_at IS NULL
+        AND (company_name ILIKE 'ewor%' OR apply_url ILIKE '%ewor.com%' OR apply_url ILIKE '%greenhouse.io/ewor%')
+    )
+    UPDATE jobs j SET duplicate_of = NULLIF(r.keep, j.id)
+    FROM ranked r
+    WHERE r.id = j.id AND j.duplicate_of IS DISTINCT FROM NULLIF(r.keep, j.id)`);
+  // F11: stale jobs on boards that were recrawled but the posting was not seen for 7+ days.
+  await pool.query(`UPDATE jobs j SET stale_at = now()
+    FROM companies c
+    WHERE j.company_id = c.id
+      AND j.stale_at IS NULL
+      AND j.last_seen_at < now() - interval '7 days'
+      AND c.last_synced_at > j.last_seen_at + interval '1 hour'`);
+  await pool.query(`UPDATE jobs SET stale_at = now()
+    WHERE stale_at IS NULL AND source IN ('himalayas', 'jobicy') AND us_scope = 'non_us'`);
+  await pool.query(`DELETE FROM companies c
+    WHERE c.source = 'hnhiring'
+      AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.company_id = c.id)`);
+
   const { rows } = await pool.query<{ mb: string }>("SELECT pg_database_size(current_database()) / 1048576 AS mb");
   const mb = Number(rows[0].mb);
   if (force || (await liveJobs()) > MAX_JOBS || mb > HARD_MB) {
     console.log(`storage: ${mb}MB on disk, compacting to jobs posted within ${retainDays} days`);
     await pool.query(
-      `DELETE FROM jobs j WHERE (stale_at IS NOT NULL OR COALESCE(posted_at, first_seen_at) < now() - ($1 || ' days')::interval) ${LINKED}`,
+      `DELETE FROM jobs j WHERE (stale_at IS NOT NULL OR COALESCE(posted_at, first_seen_at) < now() - (CASE WHEN j.source = 'hnhiring' THEN 40 ELSE $1 END) * interval '1 day') ${LINKED}`,
       [String(retainDays)],
     );
     await pool.query("VACUUM (ANALYZE) jobs").catch(() => undefined);
