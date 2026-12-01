@@ -176,3 +176,13 @@ describe("ATS re-test round 6 (Workday HCP)", () => {
     expect(ruleAnswer(q, ["(A) Physician", "(B) Prescriber", "(C) None of the above"], () => null)).toEqual({ value: "(C) None of the above" });
   });
 });
+
+describe("ATS final re-test (#52/#53)", () => {
+  it("#52 high school or equivalent is Yes", () => {
+    expect(ruleAnswer("Do you have a high school diploma or equivalent?", ["Yes", "No"], () => null)).toEqual({ value: "Yes" });
+    expect(ruleAnswer("What is the highest level of education you have completed?", ["High school or equivalent", "Bachelor's"], () => null)).toBeNull();
+  });
+  it("#53 full-time willingness is Yes", () => {
+    expect(ruleAnswer("Are you willing to work on Full time role?", ["Yes", "No"], () => null)).toEqual({ value: "Yes" });
+  });
+});

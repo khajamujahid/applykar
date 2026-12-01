@@ -79,7 +79,7 @@
     { key: "salary_expectation", pattern: /salary|compensation|pay expectation|desired pay|expected pay|pay range|\bwages?\b/i },
     { key: "employment_type", pattern: /employment type|type of employment|corp-?to-?corp|\bc2c\b|\bw-?2\b|\b1099\b|contract or full|engagement type/i },
     { key: "willing_to_relocate", pattern: /relocat/i },
-    { key: "work_location", pattern: /where (can|do|would) you (like to )?work|work location|preferred location|location preference/i },
+    { key: "work_location", pattern: /where (can|do|would) you (like to )?work|work location|preferred location|location preference|locations? (are )?you (are )?open to|geographic(al)? (locations?|areas?|regions?)/i },
     { key: "work_arrangement", pattern: /remote|hybrid|on-?site|in[- ]office|in the office|commut|work arrangement|workplace type/i },
     { key: "travel", pattern: /travel/i },
     { key: "years_experience", pattern: /years of (professional |relevant |related |total |work )?experience|how many years/i },

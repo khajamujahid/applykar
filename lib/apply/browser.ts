@@ -215,7 +215,13 @@ async function fillControl(page: Page, id: string, value: string, label?: string
     }
     await control.fill(value).catch(() => undefined);
     const typed = page.locator(optionSel).first();
-    if (await typed.waitFor({ timeout: 2_500 }).then(() => true).catch(() => false)) {
+    let listed = await typed.waitFor({ timeout: 2_500 }).then(() => true).catch(() => false);
+    // Location autocompletes (Rippling) find nothing for "Austin, Texas, United States": search the city alone.
+    if (!listed && value.includes(",")) {
+      await control.fill(value.split(",")[0]!.trim()).catch(() => undefined);
+      listed = await typed.waitFor({ timeout: 3_000 }).then(() => true).catch(() => false);
+    }
+    if (listed) {
       const after = (await page.locator(optionSel).allInnerTexts().catch(() => [] as string[])).map((t) => t.replace(/\s+/g, " ").trim());
       const best = matchOption(value, after);
       await page.locator(optionSel).nth(best && after.includes(best) ? after.indexOf(best) : 0).click({ timeout: 3_000 }).catch(() => undefined);

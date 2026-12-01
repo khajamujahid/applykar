@@ -37,6 +37,14 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   if (/health ?care professionals?|\bHCPs?\b|licensed prescriber|transfers? of value/i.test(q) && /physician|prescriber|none of the above/i.test(`${q} ${opts.join(" ")}`)) {
     return { value: opts.find((o) => /none of the above/i.test(o)) ?? "None of the above" };
   }
+  // #52: he holds a degree, so high-school-or-equivalent questions are Yes.
+  if (/high school (diploma|education)?\s*(or|\/)\s*(equivalent|ged)|\b(ged|high school diploma)\b/i.test(q) && /do you|have you|did you|completed|obtained|possess|equivalent\??$/i.test(q) && !/highest|level of education|school name|name of/i.test(q)) {
+    return { value: opts.find((o) => /^yes\b/i.test(o)) ?? "Yes" };
+  }
+  // #53: full-time availability is Yes.
+  if (/full[- ]?time/i.test(q) && /willing|open to|available|able to|interested|looking for|work (on|in) (a )?full/i.test(q) && !/part[- ]?time only|currently (employed|working) full/i.test(q)) {
+    return { value: opts.find((o) => /^yes\b/i.test(o)) ?? "Yes" };
+  }
   // #38: "the school in which you received your highest level of education" names a school, not the degree line.
   if (/\b(school|university|college|institution)\b/i.test(q) && /(name|indicate|which|what|list|attended|received|graduated from)\b/i.test(q) && !/high school|diploma|ged\b|did you|have you|are you|do you|years?\b|gpa/i.test(q) && !opts.length) {
     const v = saved("school");
