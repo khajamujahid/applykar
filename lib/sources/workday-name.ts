@@ -1,6 +1,9 @@
 /** Known Workday tenants whose slug is not a usable company name. */
 export const WORKDAY_TENANT_DISPLAY_NAMES: Record<string, string> = {
   bah: "Booz Allen Hamilton",
+  aep: "American Electric Power",
+  acg: "Auto Club Group",
+  amn: "AMN Healthcare",
 };
 
 /** True when a stored name is a Workday tenant/site slug like "bah.wd1/BAH_Jobs". */
@@ -12,6 +15,14 @@ export function isWorkdaySlugName(name: string | null | undefined): boolean {
 
 function titleCase(value: string): string {
   return value.replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+/** Generic label when the tenant is unmapped: never a tenant.wdN/site slug. */
+function fallbackTenantName(tenant: string): string {
+  const cleaned = tenant.replace(/[-_]+/g, " ").trim();
+  if (!cleaned) return "Workday";
+  if (cleaned.length <= 3) return cleaned.toUpperCase();
+  return titleCase(cleaned);
 }
 
 /**
@@ -26,15 +37,12 @@ export function workdayCompanyDisplayName(slug: string, rawName?: string | null)
   if (mapped) return mapped;
   const raw = (rawName ?? "").trim();
   if (raw && !isWorkdaySlugName(raw)) return raw;
-  if (tenant.length >= 4 && /[a-z]/i.test(tenant)) {
-    return titleCase(tenant.replace(/[-_]+/g, " "));
-  }
   const siteName = (siteParts.join("/").split("/").pop() ?? "")
     .replace(/(_Jobs|_Careers|ExternalCareerSite|CareerSite|Careers)$/i, "")
     .replace(/[_-]+/g, " ")
     .trim();
   if (siteName && siteName.toLowerCase() !== tenant) return titleCase(siteName);
-  return raw || titleCase(tenant) || slug;
+  return fallbackTenantName(tenant);
 }
 
 export function displayCompanyName(source: string, slug: string, rawName?: string | null): string {

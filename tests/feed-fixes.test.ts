@@ -697,5 +697,11 @@ describe("Workday company display names", () => {
     expect(displayCompanyName("workday", "bah.wd1/BAH_Jobs", "bah.wd1/BAH_Jobs")).toBe("Booz Allen Hamilton");
     expect(workdayCompanyDisplayName("nvidia.wd5/NVIDIAExternalCareerSite", "nvidia.wd5/NVIDIAExternalCareerSite")).toBe("Nvidia");
     expect(workdayCompanyDisplayName("acme.wd1/ACME_Jobs", "Acme Corp")).toBe("Acme Corp");
+    expect(workdayCompanyDisplayName("aep.wd1/AEPCareerSite", "aep.wd1/AEPCareerSite")).toBe("American Electric Power");
+    expect(workdayCompanyDisplayName("acg.wd1/Careers", "acg.wd1/Careers")).toBe("Auto Club Group");
+    expect(workdayCompanyDisplayName("amn.wd1/AMN_Careers", "amn.wd1/AMN_Careers")).toBe("AMN Healthcare");
+    expect(isWorkdaySlugName(workdayCompanyDisplayName("aep.wd1/AEPCareerSite"))).toBe(false);
+    expect(isWorkdaySlugName(workdayCompanyDisplayName("xyz.wd1/Careers", "xyz.wd1/Careers"))).toBe(false);
+    expect(workdayCompanyDisplayName("xyz.wd1/Careers", "xyz.wd1/Careers")).toBe("XYZ");
   });
 });
