@@ -230,6 +230,8 @@ export async function saveAutoAnswers(profileId: string, drafts: { label: string
     const question = cleanQuestion(draft.label);
     if (!question || !draft.answer.trim() || question.length > 300) continue;
     const key = matchAnswerKey(question, answers) ?? customAnswerKey(question);
+    // Secrets (ATS passwords) are only ever typed by the owner via updateAnswers, which encrypts them.
+    if (SECRET_ANSWER_KEYS.has(key)) continue;
     const existing = answers.find((a) => a.key === key);
     if (existing?.answer.trim()) continue;
     await db

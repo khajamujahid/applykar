@@ -93,7 +93,8 @@ describe("ATS phase 2 answers", () => {
 });
 
 describe("answer rules (re-test round 2)", () => {
-  const vevraa = "If you believe you belong to any of the categories of protected veterans listed below, please indicate by making the appropriate selection. As a government contractor subject to the Vietnam Era Veterans' Readjustment Assistance Act (VEVRAA), we request this information in order to measure the effectiveness of our outreach.";
+  // Full label as the Greenhouse form serves it (HTML-escaped), incl. "discharged or released from active duty".
+  const vevraa = "&lt;p&gt; If you believe you belong to any of the categories of protected veterans listed below, please indicate by making the appropriate selection. As a government contractor subject to the Vietnam Era Veterans&#39; Readjustment Assistance Act (VEVRAA), we request this information in order to measure the effectiveness of the outreach and positive recruitment efforts we undertake pursuant to VEVRAA. Classification of protected categories is as follows: &lt;/p&gt; &lt;p&gt;A &quot;disabled veteran&quot; is one of the following: a veteran of the U.S. military, ground, naval or air service who is entitled to compensation (or who but for the receipt of military retired pay would be entitled to compensation) under laws administered by the Secretary of Veterans Affairs; or a person who was discharged or released from active duty because of a service-connected disability.&lt;/p&gt; &lt;p&gt;A &quot;recently separated veteran&quot; means any veteran during the three-year period beginning on the date of such veteran&#39;s discharge or release from active duty in the U.S. military, ground, naval, or air service.&lt;/p&gt; &lt;p&gt;An &quot;active duty wartime or campaign badge veteran&quot; means a veteran who served on active duty in the U.S. military, ground, naval or air service during a war, or in a campaign or expedition for which a campaign badge has been authorized under the laws administered by the Department of Defense.&lt;/p&gt; &lt;p&gt;An &quot;Armed forces service medal veteran&quot; means a veteran who, while serving on active duty in the U.S. military, ground, naval or air service, participated in a United States military operation for which an Armed Forces service medal was awarded pursuant to Executive Order 12985.&lt;/p&gt;";
   it("R2-B1: VEVRAA self-ID is not read as an ACT score; uses the saved decline", () => {
     expect(ans(vevraa)).toBeNull();
     const p = planForm([{ id: "1", label: vevraa, required: true, kind: "text", options: [] } as FormQuestion], [
@@ -107,5 +108,16 @@ describe("answer rules (re-test round 2)", () => {
     expect(ans("If you heard about us through a referral, please state the Brex employee's name.")).toEqual({ value: "N/A" });
     expect(plan("If you heard about us through a referral, please state the Brex employee's name.").answers[0]?.value).toBe("N/A");
     expect(ans("Were you referred by a current employee?", ["Yes", "No"])).toEqual({ value: "No" });
+  });
+  it("R3-B1..3: 'Preferred' is not 'referred'; preferred name uses the saved answer", () => {
+    for (const q of ["Preferred Name", "Preferred First Name", "What is your preferred first name?"]) expect(ans(q)).toBeNull();
+    const p = planForm([{ id: "1", label: "Preferred Name", required: true, kind: "text", options: [] } as FormQuestion], [
+      { key: "preferred_name", question: "Preferred name", answer: "Khaja" },
+    ]);
+    expect(p.answers[0]?.value).toBe("Khaja");
+  });
+  it("R2-B1: the full VEVRAA label is not a terminated/discharged question", () => {
+    expect(ans(vevraa, ["I am a protected veteran", "I am not a protected veteran", "I don't wish to answer"])).toBeNull();
+    expect(ans("Have you ever been discharged or terminated from employment?", ["Yes", "No"])).toEqual({ value: "No" });
   });
 });

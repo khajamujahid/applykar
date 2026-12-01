@@ -1,6 +1,7 @@
 import { syncGmail } from "@/lib/inbox/gmail";
 import { pollImapInbox } from "@/lib/inbox/poll";
 import { ingestBatch } from "@/lib/ingest/run";
+import { pruneRateLimits } from "@/lib/rate-limit";
 import { safeEqual } from "@/lib/secret";
 
 export const runtime = "nodejs";
@@ -14,6 +15,7 @@ export async function GET(request: Request) {
   if (!secret || !token || !safeEqual(token, secret)) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
+  const pruned = await pruneRateLimits().catch(() => -1);
   const stats = await ingestBatch({ limitCompanies: 8, includeOptional: true });
   let mail = "skipped";
   try {
@@ -23,5 +25,5 @@ export async function GET(request: Request) {
   } catch {
     mail = "mail sync failed";
   }
-  return Response.json({ ...stats, mail });
+  return Response.json({ ...stats, mail, rateLimitsPruned: pruned });
 }

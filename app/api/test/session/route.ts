@@ -17,8 +17,8 @@ export async function GET(request: Request) {
   }
   const secret = process.env.AUTH_SECRET;
   if (!secret) return new Response("AUTH_SECRET is not set", { status: 500 });
-  const url = new URL(request.url);
-  const email = (url.searchParams.get("email") || "khaja@applykar.local").toLowerCase();
+  // Always the throwaway E2E identity (never a ?email= from the request), so a preview can't mint a session for a real owner.
+  const email = (process.env.E2E_EMAIL || "khaja@applykar.local").toLowerCase();
   if (!isAllowedEmail(email)) return new Response("Email is not allowlisted", { status: 403 });
   const token = await encode({
     token: { sub: "owner", email, name: "Khaja Mujahiddin Mohammed" },

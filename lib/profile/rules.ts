@@ -54,11 +54,11 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   // Employment history with the hiring company (SpaceX-style widget) -> none.
   if (/^(?!employment)[\w&/ .'-]{2,60} employment history$/i.test(q)) return { value: opts.length ? (firstNo(opts) ?? "No") : "No" };
   // #13: never terminated / asked to resign.
-  if (/terminated|asked to resign|discharged|dismissed from|fired from/i.test(q)) return { value: opts.length ? (firstNo(opts) ?? "No") : "No" };
+  if (!/veteran|vevraa/i.test(q) && /terminated|asked to resign|discharged|dismissed from|fired from/i.test(q)) return { value: opts.length ? (firstNo(opts) ?? "No") : "No" };
   // #14 / #21: employee referral -> No.
   // "…please state the employee's name": a name field, not a yes/no -> N/A.
-  if (!opts.length && /referr(ed|al)\b/i.test(q) && /\bname\b|who referred/i.test(q) && !/how did you|source/i.test(q)) return { value: "N/A" };
-  if (/referr(ed|al)\b/i.test(q) && /employee|by (a|an|any)\b|current|staff|someone/i.test(q) && !/how did you|source/i.test(q)) return { value: opts.length ? (firstNo(opts) ?? "No") : "No" };
+  if (!opts.length && /\breferr(ed|al)\b/i.test(q) && /\bname\b|who referred/i.test(q) && !/how did you|source/i.test(q)) return { value: "N/A" };
+  if (/\breferr(ed|al)\b/i.test(q) && /employee|by (a|an|any)\b|current|staff|someone/i.test(q) && !/how did you|source/i.test(q)) return { value: opts.length ? (firstNo(opts) ?? "No") : "No" };
   // #15: visa type follow-up -> N/A (permanent resident).
   if (/visa type|type of visa/i.test(q)) return { value: opts.length ? (opts.find((o) => /^(n\/?a|not applicable|none)\b|permanent resident|green card/i.test(o)) ?? "N/A") : "N/A" };
   // #16: outside employment / conflicts -> No.

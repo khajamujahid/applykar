@@ -48,3 +48,9 @@ export async function rateLimit(request: Request, name: LimitName, identity?: st
     { status: 429, headers: { "retry-after": String(result.retryAfter), "x-ratelimit-limit": String(limit) } },
   );
 }
+
+/** Deletes windows older than a day (the longest limit window is 1h). Run from the daily cron; returns rows removed. */
+export async function pruneRateLimits(): Promise<number> {
+  const res = await getDb().execute(sql`DELETE FROM rate_limits WHERE window_start < now() - interval '1 day'`);
+  return Number((res as { rowCount?: number }).rowCount ?? 0);
+}
