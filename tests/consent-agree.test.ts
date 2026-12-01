@@ -50,3 +50,20 @@ describe("approved auto-agree for plain consents (Dec 2026)", () => {
     expect(p.answers.map((a) => a.value)).toEqual(["Yes", "Khaja Mujahiddin Mohammed"]);
   });
 });
+
+describe("auto-apply dry-run gaps", () => {
+  it("accepts an 'I agree not to disclose' confidentiality acknowledgment (Included Health)", () => {
+    const t = "I acknowledge that all information regarding the company, including its business, products, services, financial data, and trade secrets, disclosed during the interview process is confidential. I agree not to disclose, use, or reproduce this information except to evaluate employment with the company.";
+    expect(ruleAnswer(t, ["Yes", "No"], () => null)).toEqual({ value: "Yes", agree: true });
+  });
+  it("answers 'Current (Most Recent) Job Title / Employer' from the resume", async () => {
+    const { autoAnswer } = await import("@/lib/profile/auto-answer");
+    const ctx = { resumeText: "x", resume: { workExperience: [{ role: "Senior Data Engineer", company: "Acme", responsibilities: [], startDate: "Jan 2022", endDate: "Present" }] } } as never;
+    expect(autoAnswer("Current (Most Recent) Job Title", [], ctx)).toBe("Senior Data Engineer");
+    expect(autoAnswer("Current (Most Recent) Employer", [], ctx)).toBe("Acme");
+  });
+  it("matches 'in which state do you currently reside' to the saved state", async () => {
+    const { matchAnswerKey } = await import("@/lib/profile/answer-catalog");
+    expect(matchAnswerKey("For hiring purposes, in which state do you currently reside in?", [{ key: "state_region", question: "State", answer: "Connecticut" }] as never)).toBe("state_region");
+  });
+});

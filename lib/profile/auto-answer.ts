@@ -211,8 +211,10 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     const skills = found.slice(0, 3).join(", ");
     return `The role lines up closely with my background${skills ? ` in ${skills}` : ""}${ex ? `: as ${/^[aeiou]/i.test(ex.role) ? "an" : "a"} ${ex.role} at ${ex.company}, I ${sentence(ex.text)}` : ""}. I'm excited to bring that experience to the team and keep growing with it.`.slice(0, 1200);
   }
-  if (/(current|previous|most recent|present) (or (current|previous) )?(employer|company)/i.test(q) && !/reason|why|leav/i.test(q)) return current?.company ? pick(current.company) : null;
-  if (/(current|previous|most recent|present) (or (current|previous) )?(job )?(title|position|role)/i.test(q)) return current?.role ? pick(current.role) : null;
+  // "Current (Most Recent) Job Title": drop the parenthetical before matching.
+  const qp = q.replace(/\s*\([^)]*\)/g, "");
+  if (/(current|previous|most recent|present) (or (current|previous) )?(employer|company)/i.test(qp) && !/reason|why|leav/i.test(q)) return current?.company ? pick(current.company) : null;
+  if (/(current|previous|most recent|present) (or (current|previous) )?(job )?(title|position|role)/i.test(qp)) return current?.role ? pick(current.role) : null;
   if (/\breferr?(ed|al)?\b.*\byou\b|\bwho referred\b|referred by|employee referral/i.test(q)) return options.length ? pick("No") : yesNoStart(q) ? "No" : /name|who/i.test(q) ? "N/A" : null;
   // Degree dropdowns: the highest degree on the resume, matched to the site's wording.
   if (/^degree\b|highest (level of )?(education|degree)|degree (level|type|obtained|earned)|education level|most recent degree|degree (you|that you) (have )?(obtained|earned|completed|received)/i.test(q)) {

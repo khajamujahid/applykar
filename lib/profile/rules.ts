@@ -98,7 +98,7 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   if (/privacy (notice|policy|statement)/i.test(q) && /read|agree|acknowledg|accept|understand/i.test(q)) return agreeOr("privacy notice with no clear agree option");
   if (/background (check|screen|investigation)/i.test(q) && /authori[sz]|agree|consent|acknowledg|permission/i.test(q)) return { leave: true, reason: "background check consent" };
   // ATS #5: confidentiality / non-disclosure attestation ("I agree that I will not disclose…").
-  if (/i agree that i will not disclose|will not (disclose|use).{0,80}confidential|confidential (or|and) proprietary information/i.test(q)) return agreeOr("confidentiality acknowledgment with no clear agree option");
+  if (/i agree that i will not disclose|will not (disclose|use).{0,80}confidential|confidential (or|and) proprietary information|(agree|acknowledge|understand)[^.]{0,40}\b(not to|will not|won'?t) (disclose|share|use|reproduce)|confidentiality (obligation|agreement|acknowledg)/i.test(q)) return agreeOr("confidentiality acknowledgment with no clear agree option");
 
   // B8: inverted age question ("If you are under 18 …"). He is an adult.
   if (/\b(under|younger than|less than) (the age of )?18\b|\bif you are a minor\b/i.test(q)) {
