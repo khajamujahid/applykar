@@ -17,6 +17,7 @@ import { NotFoundError } from "../lib/sources/http";
 import { enrichJob } from "../lib/enrich/rules";
 import { dedupeKey } from "../lib/dedupe";
 import { EWOR_COLLAPSE_SQL, collapseEworByRole, isEworListing } from "../lib/feed/ewor";
+import { displayCompanyName } from "../lib/sources/workday-name";
 import { isTitleRelevant, keepUsJob, titleRelevantPredicate } from "../lib/feed/relevance";
 import { employerSlug } from "../lib/sources/optional";
 import { sha256 } from "../lib/secret";
@@ -125,7 +126,7 @@ async function upsert(company: Company, normalized: NormalizedJob[]): Promise<{ 
       source: job.source,
       external_id: externalId,
       title: job.title.slice(0, 300),
-      company_name: (job.companyName || company.name).slice(0, 200),
+      company_name: displayCompanyName(job.source || company.source, company.slug, job.companyName || company.name).slice(0, 200),
       description_text: description.slice(0, descCap),
       location_raw: job.locationRaw?.slice(0, 300) ?? null,
       city: job.city,
@@ -148,7 +149,7 @@ async function upsert(company: Company, normalized: NormalizedJob[]): Promise<{ 
       // Null dates are backfilled from first_seen_at after insert so late polls do not look brand new.
       posted_at: job.postedAt?.toISOString() ?? null,
       content_hash: sha256(`${job.title}|${job.locationRaw ?? ""}|${job.applyUrl}|${description.slice(0, descCap)}|${enriched.salary.min ?? ""}`).slice(0, 16),
-      dedupe_key: dedupeKey({ companyName: job.companyName || company.name, title: job.title, locationRaw: job.locationRaw, workplace: enriched.workplace }),
+      dedupe_key: dedupeKey({ companyName: displayCompanyName(job.source || company.source, company.slug, job.companyName || company.name), title: job.title, locationRaw: job.locationRaw, workplace: enriched.workplace }),
     });
   }
   let added = 0;

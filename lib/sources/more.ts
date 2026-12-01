@@ -3,6 +3,7 @@ import { isTitleRelevant } from "@/lib/feed/relevance";
 import { asRecord, asString, decodeHtml, htmlToText, parseDate } from "@/lib/text";
 import { fetchJson, NotFoundError } from "@/lib/sources/http";
 import type { BoardAdapter, FetchLike } from "@/lib/sources/types";
+import { workdayCompanyDisplayName } from "@/lib/sources/workday-name";
 import { USER_AGENT } from "@/lib/sources/types";
 import { request as httpsRequest } from "node:https";
 
@@ -222,7 +223,7 @@ export function parseWorkday(payload: unknown, slug: string, fallbackCompany: st
         source: "workday",
         externalId: id,
         title,
-        companyName: fallbackCompany,
+        companyName: workdayCompanyDisplayName(slug, fallbackCompany),
         descriptionText: "",
         locationRaw,
         city: null,

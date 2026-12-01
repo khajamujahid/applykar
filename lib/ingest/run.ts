@@ -8,6 +8,7 @@ import { applyUrlKey, dedupeKey, markDuplicates } from "@/lib/dedupe";
 import { enrichJob } from "@/lib/enrich/rules";
 import { invalidateFeedRank } from "@/lib/feed/rank-cache";
 import { EWOR_COLLAPSE_SQL, collapseEworByRole, isEworListing } from "@/lib/feed/ewor";
+import { displayCompanyName } from "@/lib/sources/workday-name";
 import { isTitleRelevant, keepUsJob, withinRetainDays } from "@/lib/feed/relevance";
 import { maybeLlmEnrich } from "@/lib/enrich/llm";
 import { getAiProvider } from "@/lib/ai/provider";
@@ -99,7 +100,7 @@ async function upsertNormalized(company: CompanyRow, slugPrefix: string, normali
       source: job.source,
       externalId,
       title: job.title,
-      companyName: job.companyName || company.name,
+      companyName: displayCompanyName(job.source || company.source, company.slug, job.companyName || company.name),
       descriptionText: job.descriptionText,
       locationRaw: job.locationRaw,
       city: job.city,
@@ -122,7 +123,7 @@ async function upsertNormalized(company: CompanyRow, slugPrefix: string, normali
       postedAt: job.postedAt,
       contentHash: sha256(`${job.title}|${job.descriptionText}|${job.locationRaw ?? ""}|${job.applyUrl}`),
       dedupeKey: dedupeKey({
-        companyName: job.companyName || company.name,
+        companyName: displayCompanyName(job.source || company.source, company.slug, job.companyName || company.name),
         title: job.title,
         locationRaw: job.locationRaw,
         workplace: enriched.workplace,

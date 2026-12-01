@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applyUrlKey, dedupeKey, markDuplicates } from "@/lib/dedupe";
 import { detectUsScope, detectWorkplace, parseSalary } from "@/lib/enrich/rules";
 import { collapseEworByRole, isEworListing } from "@/lib/feed/ewor";
+import { displayCompanyName, isWorkdaySlugName, workdayCompanyDisplayName } from "@/lib/sources/workday-name";
 import { isTitleRelevant, keepUsJob, titleRelevantPredicate } from "@/lib/feed/relevance";
 import { hardFilterWhere } from "@/lib/feed/hard-filters";
 import { FEED_PAGE_SIZE, FEED_SCORE_WINDOW, feedFetchLimit, feedPageSize, nextFeedLimit, shouldShowMore, visibleFeedTotal } from "@/lib/feed/pagination";
@@ -666,5 +667,17 @@ describe("EWOR city-variant collapse", () => {
     expect(collapsed).toHaveLength(3);
     expect(collapsed.filter((job) => job.companyName === "EWOR GmbH")).toHaveLength(2);
     expect(collapsed.find((job) => job.title.startsWith("AI Co-Founder"))?.descriptionText).toBe("a longer description");
+  });
+});
+
+describe("Workday company display names", () => {
+  it("maps bah.wd1/BAH_Jobs to Booz Allen Hamilton and avoids tenant slugs", () => {
+    expect(isWorkdaySlugName("bah.wd1/BAH_Jobs")).toBe(true);
+    expect(isWorkdaySlugName("Booz Allen Hamilton")).toBe(false);
+    expect(workdayCompanyDisplayName("bah.wd1/BAH_Jobs", "bah.wd1/BAH_Jobs")).toBe("Booz Allen Hamilton");
+    expect(workdayCompanyDisplayName("bah.wd1/BAH_Jobs", "Bah")).toBe("Booz Allen Hamilton");
+    expect(displayCompanyName("workday", "bah.wd1/BAH_Jobs", "bah.wd1/BAH_Jobs")).toBe("Booz Allen Hamilton");
+    expect(workdayCompanyDisplayName("nvidia.wd5/NVIDIAExternalCareerSite", "nvidia.wd5/NVIDIAExternalCareerSite")).toBe("Nvidia");
+    expect(workdayCompanyDisplayName("acme.wd1/ACME_Jobs", "Acme Corp")).toBe("Acme Corp");
   });
 });
