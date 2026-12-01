@@ -121,6 +121,12 @@ export async function createExtensionTokenAction() {
   return createExtensionToken(email);
 }
 
+export async function revokeExtensionTokensAction() {
+  await currentProfile();
+  const { revokeExtensionTokens } = await import("@/lib/extension/auth");
+  return revokeExtensionTokens();
+}
+
 export async function signOutAction() {
   await signOut({ redirectTo: "/" });
 }

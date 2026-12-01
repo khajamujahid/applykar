@@ -387,6 +387,8 @@ export const extensionTokens = pgTable("extension_tokens", {
   id: uuid("id").primaryKey().defaultRandom(),
   tokenHash: text("token_hash").notNull().unique(),
   label: text("label"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
   createdAt: timestamps.createdAt,
 });
 

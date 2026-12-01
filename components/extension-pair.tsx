@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { createExtensionTokenAction } from "@/app/actions";
+import { createExtensionTokenAction, revokeExtensionTokensAction } from "@/app/actions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -29,7 +29,20 @@ export function ExtensionPair() {
           <Input readOnly value={token} onFocus={(event) => event.currentTarget.select()} />
         </label>
       ) : null}
-      {error ? <p className="text-[12px] text-destructive">{error}</p> : null}
+      <p className="text-[12px] text-muted-foreground">Tokens expire after 90 days. You can keep up to 5.</p>
+      <Button
+        type="button"
+        variant="ghost"
+        onClick={() => {
+          setError(null);
+          void revokeExtensionTokensAction()
+            .then((n) => (setToken(null), setError(n ? `Signed out ${n} paired extension${n > 1 ? "s" : ""}.` : "No paired extensions.")))
+            .catch(() => setError("Could not revoke tokens."));
+        }}
+      >
+        Revoke all pairing tokens
+      </Button>
+      {error ? <p className="text-[12px] text-muted-foreground">{error}</p> : null}
     </div>
   );
 }
