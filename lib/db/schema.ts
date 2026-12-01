@@ -362,6 +362,7 @@ export const tailoredResumes = pgTable("tailored_resumes", {
   matchScore: integer("match_score"),
   engine: text("engine").notNull().default("rules"),
   pdf: bytea("pdf"),
+  inputHash: text("input_hash"),
   createdAt: timestamps.createdAt,
 });
 

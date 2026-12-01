@@ -28,12 +28,42 @@ export async function launchChromium(): Promise<Browser> {
   return chromium.launch({ headless: true });
 }
 
+/**
+ * Keep the contact block on one line: no wrapping, and step the font down from 9pt (min 6pt) until it fits the
+ * text width. If it still cannot fit, fall back to the normal wrapped line.
+ */
+export async function fitContactLine(page: import("playwright-core").Page): Promise<void> {
+  await page
+    .evaluate(() => {
+      const el = document.querySelector<HTMLElement>(".contact");
+      if (!el) return;
+      // Measure at the printed text width (Letter minus 0.5in margins), not the screen viewport.
+      const prevWidth = document.body.style.width;
+      document.body.style.width = "7.5in";
+      el.style.whiteSpace = "nowrap";
+      el.style.padding = "0";
+      let size = 9;
+      while (el.scrollWidth > el.clientWidth + 0.5 && size > 6) {
+        size -= 0.25;
+        el.style.fontSize = `${size}pt`;
+      }
+      if (el.scrollWidth > el.clientWidth + 0.5) {
+        el.style.whiteSpace = "";
+        el.style.fontSize = "";
+        el.style.padding = "";
+      }
+      document.body.style.width = prevWidth;
+    })
+    .catch(() => undefined);
+}
+
 export async function resumePdf(resume: ResumeData, browser?: Browser): Promise<Buffer> {
   const own = browser ? null : await launchChromium();
   const page = await (browser ?? own!).newPage();
   try {
     await page.setContent(renderResumeHtml(resume), { waitUntil: "load" });
     await page.evaluate(() => document.fonts.ready);
+    await fitContactLine(page);
     return Buffer.from(await page.pdf({ format: "Letter", preferCSSPageSize: true, printBackground: true }));
   } finally {
     await page.close();

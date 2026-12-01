@@ -261,8 +261,9 @@ export async function tailorNowAction(applicationId: string) {
   const { launchChromium } = await import("@/lib/resume/pdf");
   const browser = await launchChromium();
   try {
-    const result = await tailorForApplication({ id: rows[0].id, profileId: profile.id, jobId: rows[0].jobId }, browser);
+    const result = await tailorForApplication({ id: rows[0].id, profileId: profile.id, jobId: rows[0].jobId }, browser).catch((error: unknown) => (error instanceof Error ? error.message : "Tailoring failed"));
     revalidatePath(`/applications/${applicationId}`);
+    if (typeof result === "string") return { ok: false, error: result };
     return result ? { ok: true } : { ok: false, error: "Add a structured resume to this profile first (Profiles → Resume)." };
   } finally {
     await browser.close();

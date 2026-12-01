@@ -131,20 +131,48 @@ function ownerEmail(settingsEmail: string | null | undefined): string {
 }
 
 /** Tailor + store the resume for one application. Returns the PDF (or null when the profile has no structured resume). */
-export async function tailorForApplication(
+/**
+ * The owner's full legal name for the resume header when the parsed resume carries a shorter form of it
+ * ("Khaja Mujahiddin" -> "Khaja Mujahiddin Mohammed"). Only extends a name that is a prefix of the owner name.
+ */
+export function withOwnerName(base: ResumeData, ownerName = OWNER_NAME): ResumeData {
+  const p = base.personalInformation;
+  if (!p || !ownerName) return base;
+  const parsed = [p.firstName, p.lastName].filter(Boolean).join(" ").trim().toLowerCase().split(/\s+/);
+  const owner = ownerName.trim().split(/\s+/);
+  if (!parsed.length || parsed.length >= owner.length || !parsed.every((t, i) => owner[i]?.toLowerCase() === t)) return base;
+  return { ...base, personalInformation: { ...p, firstName: owner[0]!, lastName: owner.slice(1).join(" ") } };
+}
+
+function resumeFilename(base: ResumeData | null): string {
+  const p = base?.personalInformation;
+  return `${[p?.firstName, p?.lastName].filter(Boolean).join("_").replace(/[^\w-]+/g, "") || "Resume"}_Resume.pdf`;
+}
+
+/**
+ * Tailor + validate + render + save, shared by "Tailor now" and the apply path so both produce the same checked file.
+ * When the resume and job are unchanged since the last saved tailored PDF, that exact PDF is reused, so the bytes
+ * uploaded to the ATS are the bytes shown under Tailored resume.
+ */
+async function tailoredPdf(
   app: { id: string; profileId: string; jobId: string },
+  base: ResumeData,
   browser?: Browser,
-): Promise<{ pdf: Buffer; filename: string; score: number } | null> {
+): Promise<{ pdf: Buffer; score: number; reused: boolean } | { problem: string }> {
   const db = getDb();
-  const profileRow = (await db.select({ resumeData: profiles.resumeData, resumeText: profiles.resumeText }).from(profiles).where(eq(profiles.id, app.profileId)).limit(1))[0];
-  const stored = profileRow?.resumeData as ResumeData | null;
-  const base = stored?.personalInformation ? stored : parseResumeText(profileRow?.resumeText ?? "");
-  if (!base?.personalInformation) return null;
   const job = (await db.select().from(jobs).where(eq(jobs.id, app.jobId)).limit(1))[0];
-  if (!job) return null;
+  if (!job) return { problem: "job not found" };
   const description = await fullDescription(app.jobId);
+  const inputHash = createHash("sha256").update(JSON.stringify([base, job.title, job.companyName, description, job.skillTags ?? []])).digest("hex");
+  const previous = await latestTailored(app.id);
+  if (previous?.pdf && previous.inputHash === inputHash && !validateTailored(base, previous.data as ResumeData)) {
+    return { pdf: Buffer.from(previous.pdf), score: previous.matchScore ?? 0, reused: true };
+  }
   const tailored = await tailorResume(base, { title: job.title, companyName: job.companyName, description, skillTags: job.skillTags });
+  const problem = validateTailored(base, tailored.data);
+  if (problem) return { problem };
   const pdf = await resumePdf(tailored.data, browser);
+  if (!(pdf.length > 2000 && pdf.subarray(0, 5).toString() === "%PDF-")) return { problem: "bad PDF" };
   await saveTailored({
     profileId: app.profileId,
     jobId: app.jobId,
@@ -155,10 +183,24 @@ export async function tailorForApplication(
     matchScore: tailored.matchScore,
     engine: tailored.engine,
     pdf,
+    inputHash,
   });
-  const p = base.personalInformation;
-  const filename = `${[p.firstName, p.lastName].filter(Boolean).join("_").replace(/[^\w-]+/g, "") || "Resume"}_Resume.pdf`;
-  return { pdf, filename, score: tailored.matchScore };
+  return { pdf, score: tailored.matchScore, reused: false };
+}
+
+export async function tailorForApplication(
+  app: { id: string; profileId: string; jobId: string },
+  browser?: Browser,
+): Promise<{ pdf: Buffer; filename: string; score: number } | null> {
+  const db = getDb();
+  const profileRow = (await db.select({ resumeData: profiles.resumeData, resumeText: profiles.resumeText }).from(profiles).where(eq(profiles.id, app.profileId)).limit(1))[0];
+  const stored = profileRow?.resumeData as ResumeData | null;
+  const parsed = stored?.personalInformation ? stored : parseResumeText(profileRow?.resumeText ?? "");
+  if (!parsed?.personalInformation) return null;
+  const base = withOwnerName(parsed);
+  const result = await tailoredPdf(app, base, browser);
+  if ("problem" in result) throw new Error(`Tailored resume rejected: ${result.problem}`);
+  return { pdf: result.pdf, filename: resumeFilename(base), score: result.score };
 }
 
 /** One tailored resume per application: replace the previous one instead of piling up copies. */
@@ -179,38 +221,16 @@ export async function latestTailored(applicationId: string) {
 }
 
 /** Resume to upload: tailored (validated) PDF -> original uploaded file -> the parsed resume rendered untailored. */
-async function resumeForApplication(app: { id: string; profileId: string; jobId: string }, browser: Browser, base: ResumeData | null) {
+async function resumeForApplication(app: { id: string; profileId: string; jobId: string }, browser: Browser, parsed: ResumeData | null) {
   const db = getDb();
   const row = (await db.select({ resumeFile: profiles.resumeFile, resumeFilename: profiles.resumeFilename }).from(profiles).where(eq(profiles.id, app.profileId)).limit(1))[0];
-  const p = base?.personalInformation;
-  const filename = `${[p?.firstName, p?.lastName].filter(Boolean).join("_").replace(/[^\w-]+/g, "") || "Resume"}_Resume.pdf`;
+  const base = parsed ? withOwnerName(parsed) : null;
+  const filename = resumeFilename(base);
   if (base) {
     try {
-      const job = (await db.select().from(jobs).where(eq(jobs.id, app.jobId)).limit(1))[0];
-      if (job) {
-        const description = await fullDescription(app.jobId);
-        const tailored = await tailorResume(base, { title: job.title, companyName: job.companyName, description, skillTags: job.skillTags });
-        const problem = validateTailored(base, tailored.data);
-        if (!problem) {
-          const pdf = await resumePdf(tailored.data, browser);
-          const text = pdf.length > 2000 && pdf.subarray(0, 5).toString() === "%PDF-";
-          if (text) {
-            await saveTailored({
-              profileId: app.profileId,
-              jobId: app.jobId,
-              applicationId: app.id,
-              data: tailored.data,
-              changes: tailored.changes,
-              keywords: tailored.matched,
-              matchScore: tailored.matchScore,
-              engine: tailored.engine,
-              pdf,
-            });
-            return { pdf, filename, note: `Tailored resume ready (match ${tailored.matchScore}%)` };
-          }
-        }
-        await addEvent(app.id, "tailor_fallback", `Tailored resume rejected (${problem ?? "bad PDF"}); using your original resume`);
-      }
+      const result = await tailoredPdf(app, base, browser);
+      if (!("problem" in result)) return { pdf: result.pdf, filename, note: `Tailored resume ${result.reused ? "reused (job and resume unchanged)" : "ready"} (match ${result.score}%)` };
+      await addEvent(app.id, "tailor_fallback", `Tailored resume rejected (${result.problem}); using your original resume`);
     } catch (error) {
       await addEvent(app.id, "tailor_fallback", `Tailoring failed (${error instanceof Error ? error.message.slice(0, 80) : "error"}); using your original resume`);
     }
