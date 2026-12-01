@@ -187,7 +187,7 @@ export async function searchJobs(profileId: string, filters: JobFilters = {}, op
       titlePatterns.length > 0
         ? sql`${jobs.title} ILIKE ANY (ARRAY[${sql.join(titlePatterns.map((pattern) => sql`${pattern}`), sql`, `)}]::text[])`
         : sql`false`;
-    const skillMatch = skills.length > 0 ? sql`${jobs.skillTags} && ${skills}::text[]` : sql`false`;
+    const skillMatch = skills.length > 0 ? sql`${jobs.skillTags} && ARRAY[${sql.join(skills.map((s) => sql`${s}`), sql`, `)}]::text[]` : sql`false`;
     jobWhere.push(sql`(
       (${jobs.title} ~* ${TITLE_RELEVANT_POSTGRES} AND ${jobs.title} !~* ${TITLE_NOISE_POSTGRES})
       OR ${titleMatch}
