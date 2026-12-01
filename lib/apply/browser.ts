@@ -149,6 +149,18 @@ async function isDropdown(page: Page, id: string): Promise<boolean> {
     .catch(() => false);
 }
 
+/**
+ * A dropdown showing something other than the planned answer. Custom dropdowns whose options were read up front must
+ * show the exact option; search pickers (react-select) show the site's own wording, so only a decline that turned
+ * into a real demographic value (#56 "She/her/hers") counts there.
+ */
+function choiceMismatch(shown: string, answer: { id: string; value: string }): boolean {
+  if (!shown) return false;
+  if (answer.id.startsWith('[data-applykar-q="c')) return !sameChoice(shown, answer.value);
+  const DECLINE = /prefer not|decline|not (to )?(disclose|answer|say|specify)|don'?t wish|do not wish|choose not|rather not/i;
+  return DECLINE.test(answer.value) && !DECLINE.test(shown);
+}
+
 function sameChoice(shown: string, value: string): boolean {
   const low = (x: string) => x.toLowerCase().replace(/\s+/g, " ").trim();
   // Any decline wording counts as the same answer ("Prefer not to say" vs "Choose not to disclose").
@@ -628,7 +640,7 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     // #56: a dropdown must show the planned answer; a different value (e.g. "She/her/hers") is not ours.
     if (await isDropdown(page, answer.id)) {
       const shown = await shownChoice(controlLocator(page, answer.id));
-      if (shown && !sameChoice(shown, answer.value)) mismatched.push(`${answer.label} (site shows "${shown.slice(0, 30)}", not "${answer.value.slice(0, 30)}")`);
+      if (choiceMismatch(shown, answer)) mismatched.push(`${answer.label} (site shows "${shown.slice(0, 30)}", not "${answer.value.slice(0, 30)}")`);
       continue;
     }
     const control = GENERATED_ID.test(answer.id) ? page.getByLabel(answer.label.replace(/\s*\*$/, ""), { exact: false }).first() : controlLocator(page, answer.id);
@@ -656,7 +668,8 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
       if ((await page.locator(`${answer.id} [role='radio'][aria-checked='true']`).count().catch(() => 0)) === 0) continue;
     } else if (answer.kind !== "choice" && (await isDropdown(page, answer.id))) {
       // Only what the dropdown really shows (#56: the log said "Prefer not to say" while the site showed another value).
-      if (!sameChoice(await shownChoice(controlLocator(page, answer.id)), answer.value)) continue;
+      const shown = await shownChoice(controlLocator(page, answer.id));
+      if (!shown || choiceMismatch(shown, answer)) continue;
     } else if (answer.kind !== "choice") {
       const control = GENERATED_ID.test(answer.id) ? page.getByLabel(answer.label.replace(/\s*\*$/, ""), { exact: false }).first() : controlLocator(page, answer.id);
       const visibleTwin = page.locator(`:is(input, textarea)#${cssEscape(answer.id.replace(/^#/, ""))}`).filter({ visible: true }).first();
