@@ -23,7 +23,7 @@ import { salaryAdjustment, scoreJob } from "@/lib/fit/score";
 import { defaultProfile } from "@/lib/profile/defaults";
 import type { ProfileRecord, ScoredJob, Seniority } from "@/lib/domain";
 import { isThinApplyUrl, parseHimalayas, parseHnComments, parseJobicy, parseRemoteOk } from "@/lib/sources/public";
-import { workdayJobDetailUrl } from "@/lib/sources/more";
+import { workdayDetailCap, workdayDetailConcurrency, workdayJobDetailUrl } from "@/lib/sources/more";
 
 const profile: ProfileRecord = {
   ...defaultProfile(),
@@ -703,5 +703,18 @@ describe("Workday company display names", () => {
     expect(isWorkdaySlugName(workdayCompanyDisplayName("aep.wd1/AEPCareerSite"))).toBe(false);
     expect(isWorkdaySlugName(workdayCompanyDisplayName("xyz.wd1/Careers", "xyz.wd1/Careers"))).toBe(false);
     expect(workdayCompanyDisplayName("xyz.wd1/Careers", "xyz.wd1/Careers")).toBe("XYZ");
+  });
+});
+
+describe("Workday detail cap", () => {
+  it("covers large boards like NVIDIA within a 400-job budget", () => {
+    expect(workdayDetailCap(0)).toBe(0);
+    expect(workdayDetailCap(105)).toBe(105);
+    expect(workdayDetailCap(150)).toBe(150);
+    expect(workdayDetailCap(222)).toBe(222);
+    expect(workdayDetailCap(500)).toBe(400);
+    expect(workdayDetailCap(222, 150)).toBe(150);
+    expect(workdayDetailConcurrency(150)).toBe(3);
+    expect(workdayDetailConcurrency(222)).toBe(5);
   });
 });

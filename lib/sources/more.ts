@@ -74,13 +74,30 @@ async function mapPool<T>(items: T[], limit: number, fn: (item: T) => Promise<vo
   await Promise.all(Array.from({ length: Math.min(limit, Math.max(items.length, 1)) }, () => worker()));
 }
 
+export const DEFAULT_DETAIL_CAP = 150;
+export const DEFAULT_WORKDAY_DETAIL_CAP = 400;
+
+/** Detail-fetch budget for a Workday board: cover large relevant sets like NVIDIA without going unbounded. */
+export function workdayDetailCap(relevantCount: number, envCap = Number(process.env.WORKDAY_DETAIL_CAP || DEFAULT_WORKDAY_DETAIL_CAP)): number {
+  const budget = Number.isFinite(envCap) && envCap > 0 ? Math.floor(envCap) : DEFAULT_WORKDAY_DETAIL_CAP;
+  return Math.min(Math.max(0, Math.floor(relevantCount)), budget);
+}
+
+export function workdayDetailConcurrency(cap: number): number {
+  return cap > DEFAULT_DETAIL_CAP ? 5 : 3;
+}
+
 async function fillRelevantDetails(
   jobs: NormalizedJob[],
   loader: (job: NormalizedJob) => Promise<{ descriptionText?: string; postedAt?: Date | null } | null>,
-  cap = 150,
+  cap = DEFAULT_DETAIL_CAP,
+  concurrency = 3,
 ): Promise<void> {
-  const targets = jobs.filter((job) => isTitleRelevant(job.title)).slice(0, cap);
-  await mapPool(targets, 3, async (job) => {
+  const relevant = jobs.filter((job) => isTitleRelevant(job.title));
+  const missing = relevant.filter((job) => (job.descriptionText?.trim().length ?? 0) < 40);
+  const filled = relevant.filter((job) => (job.descriptionText?.trim().length ?? 0) >= 40);
+  const targets = [...missing, ...filled].slice(0, cap);
+  await mapPool(targets, concurrency, async (job) => {
     try {
       const extra = await loader(job);
       if (!extra) return;
@@ -386,6 +403,7 @@ export const workdayAdapter: BoardAdapter = {
       }
       if (!searchText && total && total <= defaultPages * 20) break;
     }
+    const cap = workdayDetailCap(all.filter((job) => isTitleRelevant(job.title)).length);
     await fillRelevantDetails(all, async (job) => {
       const detail = asRecord(await getJson(workdayJobDetailUrl(host, tenant, site, job.applyUrl)));
       const info = asRecord(detail?.jobPostingInfo) ?? detail;
@@ -394,7 +412,7 @@ export const workdayAdapter: BoardAdapter = {
         descriptionText: htmlToText(asString(info.jobDescription) ?? asString(info.description) ?? ""),
         postedAt: firstDate(info.postedOn, info.startDate, info.postedDate, info.jobReqStartDate),
       };
-    });
+    }, cap, workdayDetailConcurrency(cap));
     return all;
   },
 };
