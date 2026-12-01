@@ -28,7 +28,7 @@ const US_STATE_NAMES =
   "alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|new york|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|washington|west virginia|wisconsin|wyoming|district of columbia";
 
 const NON_US_PLACES =
-  "united kingdom|england|scotland|wales|london|germany|deutschland|france|paris|india|bangalore|canada|toronto|vancouver|australia|sydney|singapore|japan|tokyo|netherlands|amsterdam|ireland|dublin|brazil|mexico|spain|madrid|italy|sweden|stockholm|norway|denmark|finland|poland|portugal|israel|china|beijing|korea|seoul|taiwan|switzerland|geneva|zurich|europe|european union|uae|dubai|emea|apac|latam|latin america|berlin|munich|amsterdam|bengaluru|hyderabad|pune";
+  "united kingdom|england|scotland|wales|london|germany|deutschland|france|paris|india|bangalore|canada|toronto|vancouver|australia|sydney|singapore|japan|tokyo|netherlands|amsterdam|ireland|dublin|brazil|mexico|spain|madrid|italy|sweden|stockholm|norway|denmark|finland|poland|portugal|israel|china|beijing|korea|seoul|taiwan|switzerland|geneva|zurich|europe|european union|uae|dubai|emea|apac|latam|latin america|berlin|munich|amsterdam|bengaluru|hyderabad|pune|czechia|czech republic|czech|malaysia|romania|pakistan|ukraine|hungary|austria|belgium|greece|turkey|thailand|vietnam|philippines|indonesia|argentina|chile|colombia|peru|nigeria|kenya|south africa|egypt|saudi arabia|hong kong|new zealand|united arab emirates|bucharest|prague|kuala lumpur|islamabad|lahore|karachi|warsaw|krakow|lisbon|barcelona|frankfurt|hamburg|stuttgart|leusden|utrecht|tel aviv|montreal|ottawa|melbourne|brisbane|auckland|mexico city|sao paulo|cork|munich";
 
 const ISO_NON_US = new Set([
   "gb",
@@ -63,6 +63,27 @@ const ISO_NON_US = new Set([
   "nz",
   "za",
   "eu",
+  "cz",
+  "my",
+  "ro",
+  "pk",
+  "ua",
+  "hu",
+  "th",
+  "vn",
+  "ph",
+  "id",
+  "ar",
+  "cl",
+  "co",
+  "pe",
+  "ng",
+  "ke",
+  "eg",
+  "sa",
+  "hk",
+  "tr",
+  "gr",
 ]);
 
 export function detectSeniority(title: string): Seniority {
@@ -122,6 +143,32 @@ function amount(raw: string, kilo: boolean): number {
   return kilo ? value * 1000 : value;
 }
 
+function salaryWindow(text: string, index: number, length: number): string {
+  return text.slice(Math.max(0, index - 28), Math.min(text.length, index + length + 28));
+}
+
+function isHourlySlice(slice: string): boolean {
+  return /(?:per\s*hour|\/\s*hr|\/\s*hour|an hour|hourly)/i.test(slice);
+}
+
+function acceptSalary(min: number, max: number, hour: boolean, slice: string, kilo: boolean): Salary {
+  const empty: Salary = { min: null, max: null, currency: null, interval: null };
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return empty;
+  const low = Math.min(min, max);
+  const high = Math.max(min, max);
+  if (/sign[- ]on|signing bonus|relocation bonus/i.test(slice)) return empty;
+  if (low === 0 && high === 0) return empty;
+  if (hour) {
+    if (low < 10 || high > 500) return empty;
+    return { min: low, max: high, currency: "USD", interval: "hour" };
+  }
+  const hasCurrency = /\$|usd|dollars/i.test(slice);
+  if (!kilo && !hasCurrency && high < 15_000) return empty;
+  if (high < 10_000) return empty;
+  if (high > 1_000_000) return empty;
+  return { min: low, max: high, currency: "USD", interval: "year" };
+}
+
 export function parseSalary(text: string): Salary {
   const empty: Salary = { min: null, max: null, currency: null, interval: null };
   if (!text.trim()) return empty;
@@ -130,22 +177,16 @@ export function parseSalary(text: string): Salary {
   const single =
     /(?:\$|usd\s*)\s*(\d[\d,]*(?:\.\d+)?)\s*(k)?|(\d[\d,]*(?:\.\d+)?)\s*(k)\b|(\d{5,7})\s*(?:usd|a year|per year)/i;
   const matchedRange = range.exec(text);
-  const window = (index: number, length: number) =>
-    text.slice(Math.max(0, index - 24), Math.min(text.length, index + length + 24));
-  const hourly = (slice: string) => /(?:per\s*hour|\/\s*hr|\/\s*hour|an hour|hourly)/i.test(slice);
 
   if (matchedRange?.[1] && matchedRange[3]) {
-    const slice = window(matchedRange.index, matchedRange[0].length);
-    const hour = hourly(slice);
+    const after = text.slice(matchedRange.index + matchedRange[0].length);
+    if (/^\s*(?:years|yrs|year)\b/i.test(after)) return empty;
+    const slice = salaryWindow(text, matchedRange.index, matchedRange[0].length);
+    const hour = isHourlySlice(slice);
+    const kilo = Boolean(matchedRange[2] || matchedRange[4]);
     const min = amount(matchedRange[1], Boolean(matchedRange[2]) && !hour);
     const max = amount(matchedRange[3], Boolean(matchedRange[4]) && !hour);
-    if (!Number.isFinite(min) || !Number.isFinite(max)) return empty;
-    return {
-      min: Math.min(min, max),
-      max: Math.max(min, max),
-      currency: "USD",
-      interval: hour ? "hour" : "year",
-    };
+    return acceptSalary(min, max, hour, slice, kilo);
   }
 
   const matched = single.exec(text);
@@ -153,16 +194,17 @@ export function parseSalary(text: string): Salary {
   const raw = matched[1] ?? matched[3] ?? matched[5];
   const kilo = Boolean(matched[2] || matched[4]);
   if (!raw) return empty;
-  const slice = window(matched.index, matched[0].length);
-  const hour = hourly(slice);
+  const after = text.slice(matched.index + matched[0].length);
+  if (/^\s*(?:years|yrs|year)\b/i.test(after) && !kilo) return empty;
+  const slice = salaryWindow(text, matched.index, matched[0].length);
+  const hour = isHourlySlice(slice);
   const value = amount(raw, kilo && !hour);
-  if (!Number.isFinite(value)) return empty;
-  if (!hour && !kilo && value < 1000) return empty;
-  if (hour && value > 1000) return empty;
-  return { min: value, max: value, currency: "USD", interval: hour ? "hour" : "year" };
+  return acceptSalary(value, value, hour, slice, kilo);
 }
 
 export function detectWorkplace(hint: Workplace, text: string): Workplace {
+  const title = text.split("\n")[0] ?? "";
+  if (/\bremote\b/i.test(title)) return "remote";
   if (hint !== "unknown") return hint;
   if (/\bhybrid\b/i.test(text)) return "hybrid";
   if (/\bremote\b/i.test(text)) return "remote";
@@ -170,17 +212,110 @@ export function detectWorkplace(hint: Workplace, text: string): Workplace {
   return "unknown";
 }
 
-function hasUsSignal(text: string): boolean {
-  if (/\b(united states|u\.s\.a\.|u\.s\.|usa)\b/i.test(text)) return true;
-  if (/\bremote\b[^.]{0,24}\b(us|usa|united states)\b/i.test(text)) return true;
-  if (new RegExp(`\\b(${US_STATE_NAMES})\\b`, "i").test(text)) return true;
-  return /(?:,\s*|\s)(AL|AK|AZ|AR|CA|CO|CT|DC|DE|FL|GA|HI|IA|ID|IL|IN|KS|KY|LA|MA|MD|ME|MI|MN|MO|MS|MT|NC|ND|NE|NH|NJ|NM|NV|NY|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VA|VT|WA|WI|WV|WY)\b/.test(
-    text,
-  );
+const SAFE_US_STATE_ABBREV =
+  "AK|AZ|AR|CT|DC|FL|HI|IA|IL|KS|KY|LA|MA|MI|MN|MO|MS|NC|ND|NE|NH|NJ|NM|NV|NY|OH|OK|RI|SC|SD|TN|TX|VT|WI|WV|WY";
+
+const AMBIGUOUS_US_STATE_ABBREV = "AL|CA|CO|DE|GA|ID|IN|MD|ME|MT|OR|PA|UT|VA|WA";
+
+/** ISO country codes that are not also USPS state abbreviations. */
+const SAFE_FOREIGN_ISO = new Set([
+  "gb",
+  "uk",
+  "fr",
+  "jp",
+  "ch",
+  "nl",
+  "au",
+  "sg",
+  "br",
+  "mx",
+  "es",
+  "ie",
+  "se",
+  "no",
+  "dk",
+  "fi",
+  "pl",
+  "pt",
+  "ae",
+  "cn",
+  "kr",
+  "tw",
+  "it",
+  "be",
+  "at",
+  "nz",
+  "za",
+  "eu",
+  "cz",
+  "my",
+  "ro",
+  "pk",
+  "ua",
+  "hu",
+  "th",
+  "vn",
+  "ph",
+  "cl",
+  "pe",
+  "ng",
+  "ke",
+  "eg",
+  "sa",
+  "hk",
+  "tr",
+  "gr",
+  "ru",
+  "bg",
+  "hr",
+  "sk",
+  "si",
+  "lt",
+  "lv",
+  "ee",
+]);
+
+function hasExplicitUsCountry(text: string): boolean {
+  return /\b(united states(?: of america)?|u\.s\.a\.|u\.s\.|usa)\b/i.test(text);
+}
+
+function hasUsStateName(text: string): boolean {
+  return new RegExp(`\\b(${US_STATE_NAMES})\\b`, "i").test(text);
 }
 
 function hasNonUsSignal(text: string): boolean {
   return new RegExp(`\\b(${NON_US_PLACES})\\b`, "i").test(text);
+}
+
+function hasSafeForeignIso(text: string): boolean {
+  const matches = text.match(/(?:,\s*|\s|\/|\|)([A-Za-z]{2})\b/g) ?? [];
+  return matches.some((raw) => SAFE_FOREIGN_ISO.has(raw.replace(/[^A-Za-z]/g, "").toLowerCase()));
+}
+
+function hasSafeUsStateAbbrev(text: string): boolean {
+  return new RegExp(`(?:,\\s*|\\s)(${SAFE_US_STATE_ABBREV})\\b`).test(text);
+}
+
+function hasAmbiguousUsStateAbbrev(text: string): boolean {
+  return new RegExp(`(?:,\\s*|\\s)(${AMBIGUOUS_US_STATE_ABBREV})\\b`).test(text);
+}
+
+function segmentUs(segment: string): "us" | "non_us" | "unknown" {
+  const value = segment.trim();
+  if (!value) return "unknown";
+  const foreign = hasNonUsSignal(value) || hasSafeForeignIso(value);
+  if (
+    hasExplicitUsCountry(value) ||
+    hasUsStateName(value) ||
+    hasSafeUsStateAbbrev(value) ||
+    /\bremote\b[^.|]{0,24}\b(us|usa|united states)\b/i.test(value) ||
+    /(?:,\s*|\s|-)\bUS\b/.test(value)
+  ) {
+    return "us";
+  }
+  if (foreign) return "non_us";
+  if (hasAmbiguousUsStateAbbrev(value)) return "us";
+  return "unknown";
 }
 
 export function detectUsScope(input: {
@@ -197,11 +332,10 @@ export function detectUsScope(input: {
   if (ISO_NON_US.has(country) || hasNonUsSignal(country)) return "non_us";
 
   const place = [input.location, input.city, input.region].filter(Boolean).join(", ");
-  const placeUs = place ? hasUsSignal(place) : false;
-  const placeNonUs = place ? hasNonUsSignal(place) : false;
-  if (placeUs && !placeNonUs) return "us";
-  if (placeNonUs && !placeUs) return "non_us";
-  if (placeUs && placeNonUs) return "us";
+  const segments = place ? place.split(/\s*[|;]\s*/) : [];
+  const labels = segments.map(segmentUs);
+  if (labels.includes("us")) return "us";
+  if (labels.includes("non_us")) return "non_us";
 
   const description = input.description ?? "";
   if (

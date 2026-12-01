@@ -1,4 +1,5 @@
 import type { NormalizedJob, Workplace } from "@/lib/domain";
+import { isTitleRelevant } from "@/lib/feed/relevance";
 import { asRecord, asString, decodeHtml, htmlToText, parseDate } from "@/lib/text";
 import { fetchJson, NotFoundError } from "@/lib/sources/http";
 import type { BoardAdapter, FetchLike } from "@/lib/sources/types";
@@ -40,6 +41,55 @@ function postJson(url: string, body: unknown, attempt = 0): Promise<unknown> {
     req.on("timeout", () => req.destroy(new Error("Request timed out")));
     req.on("error", reject);
     req.end(payload);
+  });
+}
+
+
+function firstDate(...values: unknown[]): Date | null {
+  for (const value of values) {
+    const date = parseDate(value);
+    if (date) return date;
+  }
+  return null;
+}
+
+function dateFromHtml(html: string): Date | null {
+  const datetime = /datetime="([^"]+)"/i.exec(html)?.[1];
+  if (datetime) return parseDate(datetime);
+  const posted = /Posted(?:\s+Date)?:?\s*([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4})/i.exec(html)?.[1];
+  return posted ? parseDate(posted) : null;
+}
+
+async function mapPool<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let index = 0;
+  async function worker() {
+    while (index < items.length) {
+      const current = index;
+      index += 1;
+      const item = items[current];
+      if (item !== undefined) await fn(item);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, Math.max(items.length, 1)) }, () => worker()));
+}
+
+async function fillRelevantDetails(
+  jobs: NormalizedJob[],
+  loader: (job: NormalizedJob) => Promise<{ descriptionText?: string; postedAt?: Date | null } | null>,
+  cap = 20,
+): Promise<void> {
+  const targets = jobs.filter((job) => isTitleRelevant(job.title)).slice(0, cap);
+  await mapPool(targets, 3, async (job) => {
+    try {
+      const extra = await loader(job);
+      if (!extra) return;
+      if (extra.descriptionText && extra.descriptionText.length > (job.descriptionText?.length ?? 0)) {
+        job.descriptionText = extra.descriptionText;
+      }
+      if (extra.postedAt && !job.postedAt) job.postedAt = extra.postedAt;
+    } catch {
+      // Detail fetches are best-effort and must not fail the board.
+    }
   });
 }
 
@@ -102,7 +152,7 @@ export function parseBamboo(payload: unknown, slug: string, fallbackCompany: str
         country,
         workplaceHint: entry.isRemote === true || entry.locationType === "1" ? "remote" : entry.locationType === "2" ? "hybrid" : "unknown",
         applyUrl: url,
-        postedAt: null,
+        postedAt: firstDate(entry.datePosted, entry.postedDate, entry.createdDate, entry.postedOn, entry.createdAt),
       }),
     ];
   });
@@ -214,11 +264,44 @@ export function parseIcims(html: string, fallbackCompany: string): NormalizedJob
         country,
         workplaceHint: /remote/i.test(locationRaw ?? "") ? "remote" : "unknown",
         applyUrl: url,
-        postedAt: null,
+        postedAt: dateFromHtml(block),
       }),
     );
   }
   return results;
+}
+
+
+function getJson(url: string, attempt = 0): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest(
+      url,
+      { method: "GET", timeout: 30_000, headers: { accept: "application/json" } },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("error", reject);
+        res.on("aborted", () => reject(new Error("Response aborted")));
+        res.on("end", () => {
+          const status = res.statusCode ?? 0;
+          if (status === 404) return reject(new NotFoundError());
+          if ((status === 429 || status >= 500) && attempt < 2) {
+            setTimeout(() => getJson(url, attempt + 1).then(resolve, reject), 2000 * 2 ** attempt);
+            return;
+          }
+          if (status < 200 || status >= 300) return reject(new Error(`Request failed with ${status}`));
+          try {
+            resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          } catch (error) {
+            reject(error);
+          }
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("Request timed out")));
+    req.on("error", reject);
+    req.end();
+  });
 }
 
 async function fetchText(url: string, fetchImpl: FetchLike): Promise<string> {
@@ -238,14 +321,27 @@ export const recruiteeAdapter: BoardAdapter = {
 export const bamboohrAdapter: BoardAdapter = {
   source: "bamboohr",
   async fetchJobs(company, fetchImpl: FetchLike = fetch) {
-    return parseBamboo(await fetchJson(`https://${company.slug}.bamboohr.com/careers/list`, fetchImpl), company.slug, company.name);
+    const jobs = parseBamboo(await fetchJson(`https://${company.slug}.bamboohr.com/careers/list`, fetchImpl), company.slug, company.name);
+    await fillRelevantDetails(jobs, async (job) => {
+      const html = await fetchText(job.applyUrl, fetchImpl);
+      return { descriptionText: htmlToText(html).slice(0, 8000), postedAt: dateFromHtml(html) };
+    });
+    return jobs;
   },
 };
 
 export const breezyAdapter: BoardAdapter = {
   source: "breezy",
   async fetchJobs(company, fetchImpl: FetchLike = fetch) {
-    return parseBreezy(await fetchJson(`https://${company.slug}.breezy.hr/json`, fetchImpl), company.name);
+    const jobs = parseBreezy(await fetchJson(`https://${company.slug}.breezy.hr/json`, fetchImpl), company.name);
+    await fillRelevantDetails(
+      jobs.filter((job) => !job.descriptionText || job.descriptionText.length < 40),
+      async (job) => {
+        const html = await fetchText(job.applyUrl, fetchImpl);
+        return { descriptionText: htmlToText(html).slice(0, 8000), postedAt: dateFromHtml(html) };
+      },
+    );
+    return jobs;
   },
 };
 
@@ -255,14 +351,41 @@ export const workdayAdapter: BoardAdapter = {
     const { host, tenant, site } = workdayParts(company.slug);
     const url = `https://${host}/wday/cxs/${tenant}/${site}/jobs`;
     const all: NormalizedJob[] = [];
-    const maxPages = Number(process.env.WORKDAY_MAX_PAGES || 5);
-    for (let page = 0; page < maxPages; page += 1) {
-      const payload = await postJson(url, { limit: 20, offset: page * 20, appliedFacets: {}, searchText: "" });
-      const parsed = parseWorkday(payload, company.slug, company.name);
-      all.push(...parsed);
-      const total = Number(asRecord(payload)?.total ?? 0);
-      if (parsed.length < 20 || (total && (page + 1) * 20 >= total)) break;
+    const seen = new Set<string>();
+    const maxPages = Number(process.env.WORKDAY_MAX_PAGES || 8);
+    const queries = ["", "software engineer", "data engineer", "python", "backend"];
+    for (const searchText of queries) {
+      if (searchText && all.length > 0 && all.length < 80 && queries[0] === "") {
+        // After the unfiltered pass, only search when the board is large.
+      }
+      let total = 0;
+      const pages = searchText ? 3 : maxPages;
+      if (searchText && total === 0 && all.length && all.length < (maxPages * 20) - 1) {
+        // We'll still run keyword pages only when the first unfiltered pass looks truncated; handled below.
+      }
+      for (let page = 0; page < pages; page += 1) {
+        const payload = await postJson(url, { limit: 20, offset: page * 20, appliedFacets: {}, searchText });
+        const parsed = parseWorkday(payload, company.slug, company.name);
+        total = Number(asRecord(payload)?.total ?? 0);
+        for (const job of parsed) {
+          if (seen.has(job.externalId)) continue;
+          seen.add(job.externalId);
+          all.push(job);
+        }
+        if (parsed.length < 20 || (total && (page + 1) * 20 >= total)) break;
+      }
+      if (!searchText && total && total <= maxPages * 20) break;
     }
+    await fillRelevantDetails(all, async (job) => {
+      const path = new URL(job.applyUrl).pathname.replace(new RegExp(`^/${site}`), "");
+      const detail = asRecord(await getJson(`https://${host}/wday/cxs/${tenant}/${site}/job${path}`));
+      const info = asRecord(detail?.jobPostingInfo) ?? detail;
+      if (!info) return null;
+      return {
+        descriptionText: htmlToText(asString(info.jobDescription) ?? asString(info.description) ?? ""),
+        postedAt: firstDate(info.postedOn, info.startDate, info.postedDate, info.jobReqStartDate),
+      };
+    });
     return all;
   },
 };
@@ -271,12 +394,19 @@ export const icimsAdapter: BoardAdapter = {
   source: "icims",
   async fetchJobs(company, fetchImpl: FetchLike = fetch) {
     const all: NormalizedJob[] = [];
-    for (let page = 0; page < Number(process.env.ICIMS_MAX_PAGES || 5); page += 1) {
+    for (let page = 0; page < Number(process.env.ICIMS_MAX_PAGES || 12); page += 1) {
       const html = await fetchText(`https://careers-${company.slug}.icims.com/jobs/search?ss=1&in_iframe=1&pr=${page}`, fetchImpl);
       const parsed = parseIcims(html, company.name).filter((item) => !all.some((seen) => seen.externalId === item.externalId));
       if (parsed.length === 0) break;
       all.push(...parsed);
     }
+    await fillRelevantDetails(
+      all.filter((job) => !job.descriptionText || job.descriptionText.length < 40 || !job.postedAt),
+      async (job) => {
+        const html = await fetchText(job.applyUrl, fetchImpl);
+        return { descriptionText: htmlToText(html).slice(0, 8000), postedAt: dateFromHtml(html) };
+      },
+    );
     return all;
   },
 };
@@ -295,14 +425,14 @@ export function parseRippling(payload: unknown, fallbackCompany: string): Normal
         externalId: id,
         title,
         companyName: fallbackCompany,
-        descriptionText: "",
+        descriptionText: htmlToText(asString(entry.description) ?? asString(entry.jobDescription) ?? ""),
         locationRaw: asString(location?.name),
         city: asString(location?.city),
         region: asString(location?.stateCode),
         country: asString(location?.countryCode) ?? asString(location?.country),
         workplaceHint: type === "REMOTE" ? "remote" : type === "HYBRID" ? "hybrid" : type === "ON_SITE" ? "onsite" : "unknown",
         applyUrl: url,
-        postedAt: null,
+        postedAt: firstDate(entry.publishedAt, entry.createdAt, entry.postedOn, entry.createdOn, entry.postedAt, entry.datePosted, entry.updatedAt),
       }),
     ];
   });
@@ -327,7 +457,7 @@ export function parseJazz(html: string, fallbackCompany: string): NormalizedJob[
         country: null,
         workplaceHint: /remote/i.test(loc ?? "") ? "remote" : "unknown",
         applyUrl: link[1],
-        postedAt: null,
+        postedAt: dateFromHtml(block),
       }),
     );
   }
@@ -344,6 +474,21 @@ export const ripplingAdapter: BoardAdapter = {
       const pages = Number(asRecord(payload)?.totalPages ?? 0);
       if (page + 1 >= pages) break;
     }
+    await fillRelevantDetails(all, async (job) => {
+      try {
+        const detail = asRecord(await fetchJson(`https://ats.rippling.com/api/v2/board/${company.slug}/jobs/${job.externalId}`, fetchImpl));
+        if (detail) {
+          return {
+            descriptionText: htmlToText(asString(detail.description) ?? asString(detail.jobDescription) ?? ""),
+            postedAt: firstDate(detail.publishedAt, detail.createdAt, detail.postedOn, detail.createdOn),
+          };
+        }
+      } catch {
+        // Fall through to the public job page.
+      }
+      const html = await fetchText(job.applyUrl, fetchImpl);
+      return { descriptionText: htmlToText(html).slice(0, 8000), postedAt: dateFromHtml(html) };
+    });
     return all;
   },
 };
@@ -351,6 +496,11 @@ export const ripplingAdapter: BoardAdapter = {
 export const jazzhrAdapter: BoardAdapter = {
   source: "jazzhr",
   async fetchJobs(company, fetchImpl: FetchLike = fetch) {
-    return parseJazz(await fetchText(`https://${company.slug}.applytojob.com/apply`, fetchImpl), company.name);
+    const jobs = parseJazz(await fetchText(`https://${company.slug}.applytojob.com/apply`, fetchImpl), company.name);
+    await fillRelevantDetails(jobs, async (job) => {
+      const html = await fetchText(job.applyUrl, fetchImpl);
+      return { descriptionText: htmlToText(html).slice(0, 8000), postedAt: dateFromHtml(html) };
+    });
+    return jobs;
   },
 };

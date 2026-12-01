@@ -33,7 +33,37 @@ function salaryScore(job: Pick<ScoredJob, "salaryMin" | "salaryMax" | "salaryInt
   const max = job.salaryMax ?? job.salaryMin;
   if (min == null || max == null) return 8;
   if (job.salaryInterval === "hour") return max >= profile.c2cMinHourly ? 15 : 3;
-  return max >= profile.salaryMin * 0.9 ? 15 : 3;
+  if (min <= profile.salaryMax && max >= profile.salaryMin) return 15;
+  if (max >= profile.salaryMin * 0.9 && min <= profile.salaryMax * 1.15) return 12;
+  if (min > profile.salaryMax * 1.4) return 2;
+  if (min > profile.salaryMax) return 5;
+  return 3;
+}
+
+/** Bonus or penalty added to the 100-point score so pay and CT/remote actually change rank. */
+export function salaryAdjustment(job: Pick<ScoredJob, "salaryMin" | "salaryMax" | "salaryInterval">, profile: ProfileRecord): number {
+  const min = job.salaryMin;
+  const max = job.salaryMax ?? job.salaryMin;
+  if (min == null || max == null) return 2;
+  if (job.salaryInterval === "hour") {
+    if (max >= profile.c2cMinHourly && max <= 150) return 12;
+    if (max >= profile.c2cMinHourly) return 4;
+    return -4;
+  }
+  if (max < profile.salaryMin * 0.8) return -6;
+  if (min > profile.salaryMax * 1.4) return -18;
+  if (min > profile.salaryMax) return -8;
+  if (min <= profile.salaryMax && max >= profile.salaryMin) return 12;
+  return 4;
+}
+
+const PREFERRED_PLACE =
+  /\b(meriden|hartford|new haven|connecticut|stamford|norwalk|bridgeport|new york|nyc|manhattan|brooklyn|queens|westchester|newark|jersey city|hoboken|white plains)\b|,\s*CT\b|\sCT\b/i;
+
+export function isPreferredPlace(job: { locationRaw: string | null; city: string | null; region: string | null; workplace: Workplace }): boolean {
+  if (job.workplace === "remote") return true;
+  const blob = `${job.locationRaw ?? ""} ${job.city ?? ""} ${job.region ?? ""}`;
+  return PREFERRED_PLACE.test(blob);
 }
 
 function seniorityScore(
@@ -71,13 +101,18 @@ export function scoreJob(
   const experience = Math.round((seniorityScore(job, profile) / 15) * 25);
   const locationFit = matchesProfileLocation(job, profile.locations);
   const location = Math.min(25, (locationFit ? 16 : 6) + Math.round(workplaceScore(job.workplace) / 10 * 9));
-  let score = title + skills + experience + location;
+  const pay = salaryAdjustment(job, profile);
+  const preferred = isPreferredPlace(job);
+  let score = title + skills + experience + location + pay;
+  if (preferred) score += job.workplace === "remote" ? 6 : 4;
   const breakdown = { skills, experience, title, location };
   const whyParts = [
     skills >= 13 ? "skills overlap" : null,
     title >= 13 ? "the title is close to a target" : null,
     experience >= 13 ? "experience covers the ask" : null,
     location >= 16 ? "location fits this profile" : null,
+    pay >= 8 ? "pay is in the target band" : null,
+    preferred && job.workplace === "remote" ? "remote or Northeast fit" : null,
   ].filter((part): part is string => Boolean(part));
   const why = whyParts.length
     ? `Matches because ${whyParts.join(", ")}.`
@@ -88,7 +123,9 @@ export function scoreJob(
     `Title ${title}/25`,
     `Location ${location}/25`,
     `Pay signal ${salaryScore(job, profile)}/15`,
+    `Pay adj ${pay}`,
   ];
+  if (preferred) notes.push(job.workplace === "remote" ? "Remote preference" : "CT/NYC-metro preference");
   if (similarity != null && similarity > 0) {
     const embedScore = Math.round(Math.max(0, Math.min(1, similarity)) * 100);
     score = Math.round(score * 0.55 + embedScore * 0.45);

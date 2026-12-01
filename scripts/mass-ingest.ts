@@ -9,23 +9,25 @@ import { config } from "dotenv";
 import { existsSync, readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import pg from "pg";
-import type { BoardSource, NormalizedJob } from "../lib/domain";
+import type { BoardSource, JobSource, NormalizedJob } from "../lib/domain";
 import { BOARD_SOURCES } from "../lib/domain";
 import { boardEndpoints } from "../lib/companies";
-import { getBoardAdapter } from "../lib/sources/registry";
+import { enabledOptionalAdapters, getBoardAdapter } from "../lib/sources/registry";
 import { NotFoundError } from "../lib/sources/http";
 import { enrichJob } from "../lib/enrich/rules";
 import { dedupeKey } from "../lib/dedupe";
+import { isTitleRelevant, keepUsJob } from "../lib/feed/relevance";
+import { employerSlug } from "../lib/sources/optional";
 import { sha256 } from "../lib/secret";
 import { extractBoards } from "../lib/discovery/extract";
 
 config({ path: ".env.local" });
 config({ path: ".env" });
-process.env.SR_DETAILS ??= "0";
 
 const MAX_MINUTES = Number(process.env.INGEST_MAX_MINUTES || 40);
 const CONCURRENCY = Number(process.env.INGEST_CONCURRENCY || 24);
 const DESC_CHARS = Number(process.env.INGEST_DESC_CHARS || 500);
+const DESC_CHARS_RELEVANT = Number(process.env.INGEST_DESC_CHARS_RELEVANT || 2000);
 // Storage guard (Neon free branch = 1 GB). Deleted rows free space for reuse but never shrink the file, so the budget is
 // counted in live job rows; the physical size is only an emergency brake.
 const MAX_JOBS = Number(process.env.INGEST_MAX_JOBS || 600_000);
@@ -40,7 +42,7 @@ const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 6 })
 /** Boards on other ATS that postings link to (e.g. "apply at jobs.lever.co/acme"); handed to the daily discovery job. */
 const linkedBoards = new Map<string, { source: string; slug: string }>();
 
-type Company = { id: string; name: string; slug: string; source: BoardSource; first_sync?: boolean };
+type Company = { id: string; name: string; slug: string; source: JobSource; first_sync?: boolean };
 
 function readBoards(): { source: string; slug: string; name: string }[] {
   const rows: { source: string; slug: string; name: string }[] = [];
@@ -77,9 +79,13 @@ async function seed(): Promise<number> {
 }
 
 function keepUs(job: NormalizedJob, scope: string, workplace: string): boolean {
-  if (scope === "us") return true;
-  if (scope === "non_us") return false;
-  return workplace === "remote" || !job.locationRaw;
+  return keepUsJob({
+    usScope: scope,
+    workplace,
+    locationRaw: job.locationRaw,
+    title: job.title,
+    descriptionText: job.descriptionText,
+  });
 }
 
 async function upsert(company: Company, normalized: NormalizedJob[]): Promise<{ added: number; us: number }> {
@@ -90,6 +96,7 @@ async function upsert(company: Company, normalized: NormalizedJob[]): Promise<{ 
       for (const ref of extractBoards(`${job.applyUrl ?? ""} ${job.descriptionText.slice(0, 50_000)}`))
         if (ref.source !== company.source || ref.slug.toLowerCase() !== company.slug.toLowerCase()) linkedBoards.set(`${ref.source}\t${ref.slug.toLowerCase()}`, ref);
     const description = job.descriptionText.slice(0, 20_000);
+    const descCap = isTitleRelevant(job.title) ? DESC_CHARS_RELEVANT : DESC_CHARS;
     const enriched = enrichJob({
       title: job.title,
       descriptionText: description,
@@ -101,7 +108,8 @@ async function upsert(company: Company, normalized: NormalizedJob[]): Promise<{ 
       salary: job.salary,
     });
     if (!keepUs(job, enriched.usScope, enriched.workplace)) continue;
-    if (job.postedAt && Date.now() - job.postedAt.getTime() > retainDays * 86_400_000) continue; // too old to keep
+    const keepDays = job.source === "hnhiring" ? 40 : retainDays;
+    if (job.postedAt && Date.now() - job.postedAt.getTime() > keepDays * 86_400_000) continue; // too old to keep
     const externalId = `${company.slug}:${job.externalId}`;
     if (seen.has(externalId)) continue;
     seen.add(externalId);
@@ -111,7 +119,7 @@ async function upsert(company: Company, normalized: NormalizedJob[]): Promise<{ 
       external_id: externalId,
       title: job.title.slice(0, 300),
       company_name: (job.companyName || company.name).slice(0, 200),
-      description_text: description.slice(0, DESC_CHARS),
+      description_text: description.slice(0, descCap),
       location_raw: job.locationRaw?.slice(0, 300) ?? null,
       city: job.city,
       region: job.region,
@@ -130,9 +138,9 @@ async function upsert(company: Company, normalized: NormalizedJob[]): Promise<{ 
       skill_tags: enriched.skillTags.slice(0, 12),
       apply_url: job.applyUrl,
       source_url: job.sourceUrl === job.applyUrl ? null : job.sourceUrl,
-      // Boards without dates: on later polls first-seen time is the posting time; on the very first sync it is unknown.
-      posted_at: job.postedAt?.toISOString() ?? (company.first_sync ? null : new Date().toISOString()),
-      content_hash: sha256(`${job.title}|${job.locationRaw ?? ""}|${job.applyUrl}|${description.slice(0, DESC_CHARS)}|${enriched.salary.min ?? ""}`).slice(0, 16),
+      // Null dates are backfilled from first_seen_at after insert so late polls do not look brand new.
+      posted_at: job.postedAt?.toISOString() ?? null,
+      content_hash: sha256(`${job.title}|${job.locationRaw ?? ""}|${job.applyUrl}|${description.slice(0, descCap)}|${enriched.salary.min ?? ""}`).slice(0, 16),
       dedupe_key: dedupeKey({ companyName: job.companyName || company.name, title: job.title, locationRaw: job.locationRaw, workplace: enriched.workplace }),
     });
   }
@@ -147,18 +155,27 @@ async function upsert(company: Company, normalized: NormalizedJob[]): Promise<{ 
           no_sponsorship, skill_tags, apply_url, source_url, posted_at, content_hash, dedupe_key, now(), NULL
        FROM json_populate_recordset(NULL::jobs, $1::json)
        ON CONFLICT (source, external_id) DO UPDATE SET
-          title = excluded.title, company_name = excluded.company_name,
-          description_text = CASE WHEN excluded.description_text <> '' THEN excluded.description_text ELSE jobs.description_text END,
-          location_raw = excluded.location_raw, workplace = excluded.workplace, seniority = excluded.seniority, us_scope = excluded.us_scope,
-          salary_min = excluded.salary_min, salary_max = excluded.salary_max, skill_tags = excluded.skill_tags,
-          apply_url = excluded.apply_url, posted_at = COALESCE(jobs.posted_at, excluded.posted_at),
-          content_hash = excluded.content_hash, dedupe_key = excluded.dedupe_key, last_seen_at = now(), stale_at = NULL
-       WHERE jobs.content_hash IS DISTINCT FROM excluded.content_hash OR jobs.stale_at IS NOT NULL
+          title = CASE WHEN jobs.content_hash IS DISTINCT FROM excluded.content_hash OR jobs.stale_at IS NOT NULL THEN excluded.title ELSE jobs.title END,
+          company_name = CASE WHEN jobs.content_hash IS DISTINCT FROM excluded.content_hash OR jobs.stale_at IS NOT NULL THEN excluded.company_name ELSE jobs.company_name END,
+          description_text = CASE WHEN excluded.description_text <> '' AND (jobs.content_hash IS DISTINCT FROM excluded.content_hash OR jobs.stale_at IS NOT NULL OR length(excluded.description_text) > length(jobs.description_text)) THEN excluded.description_text ELSE jobs.description_text END,
+          location_raw = CASE WHEN jobs.content_hash IS DISTINCT FROM excluded.content_hash OR jobs.stale_at IS NOT NULL THEN excluded.location_raw ELSE jobs.location_raw END,
+          workplace = CASE WHEN jobs.content_hash IS DISTINCT FROM excluded.content_hash OR jobs.stale_at IS NOT NULL THEN excluded.workplace ELSE jobs.workplace END,
+          seniority = CASE WHEN jobs.content_hash IS DISTINCT FROM excluded.content_hash OR jobs.stale_at IS NOT NULL THEN excluded.seniority ELSE jobs.seniority END,
+          us_scope = CASE WHEN jobs.content_hash IS DISTINCT FROM excluded.content_hash OR jobs.stale_at IS NOT NULL THEN excluded.us_scope ELSE jobs.us_scope END,
+          salary_min = CASE WHEN jobs.content_hash IS DISTINCT FROM excluded.content_hash OR jobs.stale_at IS NOT NULL THEN excluded.salary_min ELSE jobs.salary_min END,
+          salary_max = CASE WHEN jobs.content_hash IS DISTINCT FROM excluded.content_hash OR jobs.stale_at IS NOT NULL THEN excluded.salary_max ELSE jobs.salary_max END,
+          skill_tags = CASE WHEN jobs.content_hash IS DISTINCT FROM excluded.content_hash OR jobs.stale_at IS NOT NULL THEN excluded.skill_tags ELSE jobs.skill_tags END,
+          apply_url = CASE WHEN jobs.content_hash IS DISTINCT FROM excluded.content_hash OR jobs.stale_at IS NOT NULL THEN excluded.apply_url ELSE jobs.apply_url END,
+          posted_at = COALESCE(jobs.posted_at, excluded.posted_at, jobs.first_seen_at),
+          content_hash = CASE WHEN jobs.content_hash IS DISTINCT FROM excluded.content_hash OR jobs.stale_at IS NOT NULL THEN excluded.content_hash ELSE jobs.content_hash END,
+          dedupe_key = CASE WHEN jobs.content_hash IS DISTINCT FROM excluded.content_hash OR jobs.stale_at IS NOT NULL THEN excluded.dedupe_key ELSE jobs.dedupe_key END,
+          last_seen_at = now(), stale_at = NULL
        RETURNING (xmax = 0) AS inserted`,
       [JSON.stringify(rows.slice(i, i + 500))],
     );
     added += result.rows.filter((row) => row.inserted).length;
   }
+  await pool.query(`UPDATE jobs SET posted_at = first_seen_at WHERE company_id = $1 AND posted_at IS NULL`, [company.id]);
   await pool.query(
     `UPDATE jobs SET stale_at = now() WHERE company_id = $1 AND stale_at IS NULL AND NOT (external_id = ANY($2::text[]))`,
     [company.id, [...seen]],
@@ -205,19 +222,38 @@ async function claim(limit: number, coldAllowed = true): Promise<Company[]> {
   return [...hot.rows, ...rows];
 }
 
+let workablePausedUntil = 0;
+
+function classifyError(error: unknown): "not_found" | "transient" | "other" {
+  if (error instanceof NotFoundError) return "not_found";
+  const message = error instanceof Error ? error.message : String(error);
+  if (/Board was not found|Request failed with 404\b|Request failed with 410\b/i.test(message)) return "not_found";
+  if (/429|408|401|403|5\d\d|fetch failed|timed out|timeout|ECONNRESET|EAI_AGAIN|ENOTFOUND|aborted|socket|ETIMEDOUT/i.test(message)) {
+    return "transient";
+  }
+  return "other";
+}
+
 async function processCompany(company: Company, stats: Record<string, number>) {
+  if (company.source === "workable" && Date.now() < workablePausedUntil) {
+    await pool.query(`UPDATE companies SET last_synced_at = last_synced_at - interval '40 minutes' WHERE id = $1`, [company.id]);
+    return;
+  }
   try {
-    const normalized = await getBoardAdapter(company.source).fetchJobs({ slug: company.slug, name: company.name });
+    const normalized = await getBoardAdapter(company.source as BoardSource).fetchJobs({ slug: company.slug, name: company.name });
     const result = await upsert(company, normalized);
     stats.ok += 1;
     stats.added += result.added;
     stats.us += result.us;
   } catch (error) {
-    const notFound = error instanceof NotFoundError || /Request failed with (401|403|410)/.test(String(error));
+    const kind = classifyError(error);
     const message = (error instanceof Error ? error.message : String(error)).slice(0, 200);
+    if (company.source === "workable" && /429/.test(message)) {
+      workablePausedUntil = Date.now() + 10 * 60_000;
+    }
     await pool.query(
-      `UPDATE companies SET last_error = $2, fail_count = fail_count + 1, enabled = CASE WHEN $3 OR fail_count >= 4 THEN false ELSE enabled END WHERE id = $1`,
-      [company.id, message, notFound],
+      `UPDATE companies SET last_error = $2, fail_count = fail_count + 1, enabled = CASE WHEN $3 THEN false ELSE enabled END WHERE id = $1`,
+      [company.id, message, kind === "not_found"],
     );
     stats.failed += 1;
   }
@@ -228,34 +264,107 @@ async function liveJobs(): Promise<number> {
   return Number(rows[0]?.n ?? 0);
 }
 
+const LINKED = `AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)
+    AND NOT EXISTS (SELECT 1 FROM job_states s WHERE s.job_id = j.id)
+    AND NOT EXISTS (SELECT 1 FROM bulk_items b WHERE b.job_id = j.id)`;
+
+async function reenableTransientBoards(): Promise<void> {
+  const r429 = await pool.query(
+    `UPDATE companies SET enabled = true, fail_count = 0
+     WHERE NOT enabled AND last_error ILIKE '%429%'`,
+  );
+  const probed = await pool.query(
+    `UPDATE companies SET enabled = true, fail_count = GREATEST(fail_count - 2, 0)
+     WHERE id IN (
+       SELECT id FROM companies
+       WHERE NOT enabled
+         AND (last_error IS NULL OR (last_error NOT ILIKE '%not found%' AND last_error NOT ILIKE '%failed with 404%' AND last_error NOT ILIKE '%failed with 410%'))
+       ORDER BY last_synced_at NULLS FIRST
+       LIMIT 300
+     )`,
+  );
+  if ((r429.rowCount ?? 0) + (probed.rowCount ?? 0) > 0) {
+    console.log(`re-enabled boards 429=${r429.rowCount ?? 0} transient=${probed.rowCount ?? 0}`);
+  }
+}
+
 async function maintain(force = false) {
-  // Retention: drop postings older than the window. Rows without a posted date (boards whose API has none) are kept
-  // while open so re-polls don't present them as new; they are removed once the board stops listing them.
-  await pool.query(`DELETE FROM jobs j WHERE posted_at < now() - ($1 || ' days')::interval
-    AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)
-    AND NOT EXISTS (SELECT 1 FROM job_states s WHERE s.job_id = j.id)
-    AND NOT EXISTS (SELECT 1 FROM bulk_items b WHERE b.job_id = j.id)`, [String(retainDays)]);
-  await pool.query(`DELETE FROM jobs j WHERE stale_at < now() - ($1 || ' days')::interval
-    AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)
-    AND NOT EXISTS (SELECT 1 FROM job_states s WHERE s.job_id = j.id)
-    AND NOT EXISTS (SELECT 1 FROM bulk_items b WHERE b.job_id = j.id)`, [String(STALE_PRUNE_DAYS)]);
+  await pool.query(`UPDATE jobs SET posted_at = first_seen_at WHERE posted_at IS NULL`);
+  await pool.query(
+    `DELETE FROM jobs j WHERE COALESCE(posted_at, first_seen_at) < now() - ($1 || ' days')::interval ${LINKED}`,
+    [String(retainDays)],
+  );
+  await pool.query(
+    `DELETE FROM jobs j WHERE stale_at < now() - ($1 || ' days')::interval ${LINKED}`,
+    [String(STALE_PRUNE_DAYS)],
+  );
   await pool.query(`WITH ranked AS (
       SELECT id, first_value(id) OVER (PARTITION BY dedupe_key ORDER BY length(description_text) DESC, first_seen_at) AS keep
       FROM jobs WHERE stale_at IS NULL)
     UPDATE jobs j SET duplicate_of = NULLIF(r.keep, j.id)
     FROM ranked r WHERE r.id = j.id AND j.duplicate_of IS DISTINCT FROM NULLIF(r.keep, j.id)`);
+  await pool.query(`WITH normalized AS (
+      SELECT id,
+        lower(regexp_replace(regexp_replace(split_part(split_part(apply_url, '?', 1), '#', 1), '/apply$', ''), '/$', '')) AS url_key,
+        length(description_text) AS richness,
+        first_seen_at
+      FROM jobs
+      WHERE stale_at IS NULL AND apply_url IS NOT NULL AND apply_url <> ''
+    ), ranked AS (
+      SELECT id, first_value(id) OVER (PARTITION BY url_key ORDER BY richness DESC, first_seen_at) AS keep
+      FROM normalized
+      WHERE url_key <> ''
+    )
+    UPDATE jobs j SET duplicate_of = r.keep
+    FROM ranked r
+    WHERE r.id = j.id AND r.keep <> j.id AND j.duplicate_of IS NULL`);
+  await reenableTransientBoards();
   const { rows } = await pool.query<{ mb: string }>("SELECT pg_database_size(current_database()) / 1048576 AS mb");
   const mb = Number(rows[0].mb);
   if (force || (await liveJobs()) > MAX_JOBS || mb > HARD_MB) {
     console.log(`storage: ${mb}MB on disk, compacting to jobs posted within ${retainDays} days`);
-    // Deletes only: an UPDATE would write new row versions and grow the database before vacuum.
-    await pool.query(`DELETE FROM jobs j WHERE (stale_at IS NOT NULL OR posted_at < now() - ($1 || ' days')::interval)
-      AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)
-      AND NOT EXISTS (SELECT 1 FROM job_states s WHERE s.job_id = j.id)
-      AND NOT EXISTS (SELECT 1 FROM bulk_items b WHERE b.job_id = j.id)`, [String(retainDays)]);
+    await pool.query(
+      `DELETE FROM jobs j WHERE (stale_at IS NOT NULL OR COALESCE(posted_at, first_seen_at) < now() - ($1 || ' days')::interval) ${LINKED}`,
+      [String(retainDays)],
+    );
     await pool.query("VACUUM (ANALYZE) jobs").catch(() => undefined);
   }
   return mb;
+}
+
+async function ingestOptionalSources(stats: Record<string, number>): Promise<void> {
+  for (const adapter of enabledOptionalAdapters()) {
+    try {
+      const normalized = await adapter.fetchJobs();
+      const groups = new Map<string, typeof normalized>();
+      for (const job of normalized) {
+        const list = groups.get(job.companyName) ?? [];
+        list.push(job);
+        groups.set(job.companyName, list);
+      }
+      for (const [name, group] of groups) {
+        const slug = employerSlug(name);
+        const inserted = await pool.query<{ id: string; name: string; slug: string; source: string }>(
+          `INSERT INTO companies (name, slug, source, careers_url, enabled)
+           VALUES ($1, $2, $3::job_source, $4, true)
+           ON CONFLICT (source, slug) DO UPDATE SET name = excluded.name, last_synced_at = now()
+           RETURNING id, name, slug, source`,
+          [name.slice(0, 200), slug, adapter.source, group[0]?.applyUrl ?? null],
+        );
+        const company = inserted.rows[0];
+        if (!company) continue;
+        const result = await upsert({ id: company.id, name: company.name, slug: company.slug, source: company.source as Company["source"], first_sync: false }, group);
+        stats.ok += 1;
+        stats.added += result.added;
+        stats.us += result.us;
+      }
+      console.log(`optional source ${adapter.source} jobs=${normalized.length} companies=${groups.size}`);
+    } catch (error) {
+      const message = (error instanceof Error ? error.message : String(error)).slice(0, 200);
+      console.log(`optional source ${adapter.source} failed: ${message}`);
+      stats.failed += 1;
+    }
+  }
 }
 
 process.on("beforeExit", (code) => {
@@ -331,6 +440,7 @@ async function main() {
       .catch((error: unknown) => (console.log("linked boards not queued:", String(error).slice(0, 200)), null));
     console.log(`linked boards seen=${linkedBoards.size} queued=${result?.rowCount ?? 0}`);
   }
+  await ingestOptionalSources(stats);
   const mb = await maintain();
   await pool.query("VACUUM (ANALYZE) jobs").catch(() => undefined);
   await pool.query("VACUUM (ANALYZE) companies").catch(() => undefined);

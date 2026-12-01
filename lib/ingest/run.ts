@@ -4,8 +4,9 @@ import type { BoardSource, JobSource, NormalizedJob } from "@/lib/domain";
 import { BOARD_SOURCES } from "@/lib/domain";
 import { getDb } from "@/lib/db/client";
 import { companies, ingestRuns, jobs } from "@/lib/db/schema";
-import { dedupeKey, markDuplicates } from "@/lib/dedupe";
+import { applyUrlKey, dedupeKey, markDuplicates } from "@/lib/dedupe";
 import { enrichJob } from "@/lib/enrich/rules";
+import { keepUsJob, withinRetainDays } from "@/lib/feed/relevance";
 import { maybeLlmEnrich } from "@/lib/enrich/llm";
 import { getAiProvider } from "@/lib/ai/provider";
 import { sha256 } from "@/lib/secret";
@@ -84,6 +85,8 @@ async function upsertNormalized(company: CompanyRow, slugPrefix: string, normali
       salary: job.salary,
     });
     const enriched = await maybeLlmEnrich(rules, job, provider);
+    if (!keepUsJob({ usScope: enriched.usScope, workplace: enriched.workplace, locationRaw: job.locationRaw, title: job.title, descriptionText: job.descriptionText })) continue;
+    if (!withinRetainDays(job.postedAt, job.source === "hnhiring" ? 40 : 7)) continue;
     const externalId = `${slugPrefix}:${job.externalId}`;
     prepared.push({
       companyId: company.id,
@@ -118,7 +121,7 @@ async function upsertNormalized(company: CompanyRow, slugPrefix: string, normali
         locationRaw: job.locationRaw,
         workplace: enriched.workplace,
       }),
-      raw: job.raw,
+      raw: { id: job.externalId },
       lastSeenAt: new Date(),
       staleAt: null,
     });
@@ -170,7 +173,7 @@ async function upsertNormalized(company: CompanyRow, slugPrefix: string, normali
           skillTags: sql`excluded.skill_tags`,
           applyUrl: sql`excluded.apply_url`,
           sourceUrl: sql`excluded.source_url`,
-          postedAt: sql`excluded.posted_at`,
+          postedAt: sql`COALESCE(jobs.posted_at, excluded.posted_at, jobs.first_seen_at)`,
           contentHash: sql`excluded.content_hash`,
           dedupeKey: sql`excluded.dedupe_key`,
           raw: sql`excluded.raw`,
@@ -204,6 +207,7 @@ async function upsertNormalized(company: CompanyRow, slugPrefix: string, normali
       .select({
         id: jobs.id,
         dedupeKey: jobs.dedupeKey,
+        applyUrl: jobs.applyUrl,
         richness: sql<number>`length(${jobs.descriptionText})`,
         firstSeenAt: jobs.firstSeenAt,
         staleAt: jobs.staleAt,
@@ -215,6 +219,7 @@ async function upsertNormalized(company: CompanyRow, slugPrefix: string, normali
       active.map((job) => ({
         id: job.id,
         dedupeKey: job.dedupeKey,
+        applyUrlKey: applyUrlKey(job.applyUrl),
         richness: job.richness,
         firstSeenAt: job.firstSeenAt.getTime(),
       })),
@@ -319,5 +324,5 @@ export function isBoardSource(value: string): value is BoardSource {
 }
 
 export function isJobSource(value: string): value is JobSource {
-  return isBoardSource(value) || value === "adzuna" || value === "usajobs" || value === "jsearch";
+  return isBoardSource(value) || value === "adzuna" || value === "usajobs" || value === "jsearch" || value === "remoteok" || value === "jobicy" || value === "himalayas" || value === "hnhiring";
 }
