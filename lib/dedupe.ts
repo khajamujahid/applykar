@@ -16,8 +16,7 @@ export function dedupeKey(input: {
   return `${company}|${title}|${location}`;
 }
 
-const DROP_PARAMS = new Set([
-  "gh_jid",
+const TRACKING_PARAMS = new Set([
   "utm_source",
   "utm_medium",
   "utm_campaign",
@@ -31,26 +30,51 @@ const DROP_PARAMS = new Set([
   "source",
   "board",
   "lever-origin",
-  "ashby_jid",
   "lever_source",
   "gh_src",
   "mode",
 ]);
 
-/** Host + path fingerprint used as a second dedupe key. Tracking params are dropped. */
+/** Query params that identify a listing. Kept unless the same id already appears in the path. */
+export const LISTING_PARAMS = new Set([
+  "id",
+  "gh_jid",
+  "jobid",
+  "job_id",
+  "jid",
+  "ashby_jid",
+  "requisitionid",
+  "requisition_id",
+  "req_id",
+  "reqid",
+  "posting_id",
+  "postingid",
+]);
+
+/** Host + path fingerprint. Tracking params are dropped; listing ids like ?id= or ?gh_jid= are kept. */
 export function applyUrlKey(url: string | null | undefined): string | null {
   if (!url?.trim()) return null;
   try {
     const parsed = new URL(url.trim());
-    for (const name of [...parsed.searchParams.keys()]) {
-      if (DROP_PARAMS.has(name.toLowerCase()) || name.toLowerCase().startsWith("utm_")) {
-        parsed.searchParams.delete(name);
-      }
-    }
     parsed.hash = "";
     parsed.hostname = parsed.hostname.toLowerCase().replace(/^www\./, "");
     let path = parsed.pathname.replace(/\/+$/, "") || "/";
     path = path.replace(/\/apply$/i, "");
+    const pathParts = new Set(path.split("/").filter(Boolean).map((part) => part.toLowerCase()));
+    for (const name of [...parsed.searchParams.keys()]) {
+      const lower = name.toLowerCase();
+      const value = (parsed.searchParams.get(name) ?? "").toLowerCase();
+      if (TRACKING_PARAMS.has(lower) || lower.startsWith("utm_")) {
+        parsed.searchParams.delete(name);
+        continue;
+      }
+      if (LISTING_PARAMS.has(lower)) {
+        if (value && pathParts.has(value)) parsed.searchParams.delete(name);
+        continue;
+      }
+      parsed.searchParams.delete(name);
+    }
+    parsed.pathname = path;
     const query = parsed.searchParams.toString();
     return `${parsed.hostname}${path}${query ? `?${query}` : ""}`.toLowerCase();
   } catch {

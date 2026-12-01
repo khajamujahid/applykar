@@ -3,7 +3,7 @@ import { asRecord, asString, htmlToText, parseDate } from "@/lib/text";
 import { fetchJson } from "@/lib/sources/http";
 import type { FetchLike, OptionalAdapter } from "@/lib/sources/types";
 import { isTitleRelevant, keepUsJob, withinRetainDays } from "@/lib/feed/relevance";
-import { enrichJob } from "@/lib/enrich/rules";
+import { enrichJob, isWorldwideCountryList } from "@/lib/enrich/rules";
 
 function yearly(min: unknown, max: unknown, period: string | null): Salary | null {
   const low = typeof min === "number" ? min : Number(min);
@@ -23,11 +23,33 @@ function firstHttp(text: string): string | null {
   return url;
 }
 
-/** Company homepage like https://www.magicschool.ai — not an application form. */
+const THIN_HOSTS = new Set([
+  "inc.com",
+  "facebook.com",
+  "twitter.com",
+  "x.com",
+  "instagram.com",
+  "youtube.com",
+  "tiktok.com",
+  "crunchbase.com",
+  "wikipedia.org",
+]);
+
+/** Company homepage, privacy/about pages, LinkedIn profiles, and other non-ATS links. */
 export function isThinApplyUrl(url: string): boolean {
   try {
-    const path = new URL(url).pathname.replace(/\/+$/, "");
-    return path === "";
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+    const path = parsed.pathname.replace(/\/+$/, "").toLowerCase();
+    if (!path || path === "/") return true;
+    if (THIN_HOSTS.has(host) || [...THIN_HOSTS].some((name) => host.endsWith(`.${name}`))) return true;
+    if (host === "linkedin.com" || host.endsWith(".linkedin.com")) {
+      if (path.startsWith("/in/") || path.startsWith("/company/") || path.startsWith("/school/")) return true;
+    }
+    if (/^\/(privacy|privacy-policy|about|about-us|terms|terms-of-service|tos|cookie-policy|cookies|legal|contact|contact-us)(\/|$)/.test(path) && !/\/jobs?\//.test(path)) {
+      return true;
+    }
+    return false;
   } catch {
     return true;
   }
@@ -40,13 +62,18 @@ export function applyUrlOrListing(found: string | null, listingUrl: string): str
 
 function isUsLocation(value: string | null | undefined, restrictions?: unknown): boolean {
   if (Array.isArray(restrictions)) {
-    const labels = restrictions.map((item) => String(item).toLowerCase());
-    if (labels.some((label) => /\bunited states\b|\busa\b|\bus only\b|^us$/.test(label))) return true;
-    if (labels.length > 0) return false;
+    const labels = restrictions.map((item) => String(item).trim()).filter(Boolean);
+    if (labels.length > 0) {
+      const joined = labels.join(", ");
+      if (isWorldwideCountryList(joined)) return false;
+      const us = labels.some((label) => /\bunited states\b|\busa\b|\bus only\b|^us$/i.test(label));
+      return us && !isWorldwideCountryList(joined);
+    }
   }
-  const text = (value ?? "").toLowerCase();
+  const text = (value ?? "").trim();
   if (!text) return false;
-  return /\bus only\b|\bunited states\b|\busa\b|\bremote[ -]?us\b|, us\b/.test(text);
+  if (isWorldwideCountryList(text)) return false;
+  return /\bus only\b|\bunited states\b|\busa\b|\bremote[ -]?us\b|, us\b/i.test(text);
 }
 
 function workplaceHint(text: string): Workplace {

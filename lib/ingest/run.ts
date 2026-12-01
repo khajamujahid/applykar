@@ -85,7 +85,7 @@ async function upsertNormalized(company: CompanyRow, slugPrefix: string, normali
       salary: job.salary,
     });
     const enriched = await maybeLlmEnrich(rules, job, provider);
-    if (!keepUsJob({ usScope: enriched.usScope, workplace: enriched.workplace, locationRaw: job.locationRaw, title: job.title, descriptionText: job.descriptionText })) continue;
+    if (!keepUsJob({ usScope: enriched.usScope, workplace: enriched.workplace, locationRaw: job.locationRaw, city: job.city, region: job.region, title: job.title, descriptionText: job.descriptionText })) continue;
     if (!withinRetainDays(job.postedAt, job.source === "hnhiring" ? 40 : 7)) continue;
     const externalId = `${slugPrefix}:${job.externalId}`;
     prepared.push({

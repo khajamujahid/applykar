@@ -7,7 +7,7 @@ import { FEED_PAGE_SIZE, FEED_SCORE_WINDOW, feedFetchLimit, feedPageSize, nextFe
 import { salaryAdjustment, scoreJob } from "@/lib/fit/score";
 import { defaultProfile } from "@/lib/profile/defaults";
 import type { ProfileRecord, ScoredJob, Seniority } from "@/lib/domain";
-import { parseHimalayas, parseHnComments, parseJobicy, parseRemoteOk } from "@/lib/sources/public";
+import { isThinApplyUrl, parseHimalayas, parseHnComments, parseJobicy, parseRemoteOk } from "@/lib/sources/public";
 import { workdayJobDetailUrl } from "@/lib/sources/more";
 
 const profile: ProfileRecord = {
@@ -96,6 +96,10 @@ describe("F8 detectUsScope", () => {
     expect(detectUsScope({ location: "Wilmington, DE" })).toBe("us");
     expect(detectUsScope({ location: "New York, NY | London, UK" })).toBe("us");
     expect(detectUsScope({ location: "Remote" })).toBe("unknown");
+    expect(detectUsScope({ location: "Bogota" })).toBe("non_us");
+    expect(detectUsScope({ location: "Remote, Bogota" })).toBe("non_us");
+    expect(detectUsScope({ location: "Argentina, Australia, Brazil, Canada, Germany, India, United Kingdom, United States" })).toBe("non_us");
+    expect(detectUsScope({ location: "United States", country: "US" })).toBe("us");
   });
 });
 
@@ -111,6 +115,8 @@ describe("F12 workplace and keepUs", () => {
     expect(keepUsJob({ usScope: "unknown", workplace: "remote", locationRaw: "Berlin, Germany", title: "Engineer" })).toBe(false);
     expect(keepUsJob({ usScope: "unknown", workplace: "remote", locationRaw: "Lima, Peru", title: "Sr. Data Scientist" })).toBe(false);
     expect(keepUsJob({ usScope: "unknown", workplace: "remote", locationRaw: null, title: "Senior Data Engineer - Canada only" })).toBe(false);
+    expect(keepUsJob({ usScope: "unknown", workplace: "remote", locationRaw: "Bogota", title: "Sr. Data Scientist" })).toBe(false);
+    expect(keepUsJob({ usScope: "us", workplace: "remote", locationRaw: "Argentina, Australia, Brazil, Canada, Germany, India, United Kingdom, United States", title: "Rockstar Fullstack Developer" })).toBe(false);
   });
 });
 
@@ -119,6 +125,11 @@ describe("F9 apply URL dedupe", () => {
     expect(applyUrlKey("https://boards.greenhouse.io/acme/jobs/123?gh_jid=123")).toBe(
       applyUrlKey("https://www.boards.greenhouse.io/acme/jobs/123"),
     );
+    expect(applyUrlKey("https://news.ycombinator.com/item?id=50500910")).not.toBe(
+      applyUrlKey("https://news.ycombinator.com/item?id=50487397"),
+    );
+    expect(applyUrlKey("https://news.ycombinator.com/item?id=50500910")).toContain("id=50500910");
+    expect(applyUrlKey("https://jobs.ashbyhq.com/acme?ashby_jid=abc")).toContain("ashby_jid=abc");
     const mapping = markDuplicates([
       { id: "a", dedupeKey: "acme|engineer|nyc", applyUrlKey: applyUrlKey("https://jobs.example/1"), richness: 10, firstSeenAt: 1 },
       { id: "b", dedupeKey: "acme|software-engineer|new-york", applyUrlKey: applyUrlKey("https://jobs.example/1"), richness: 50, firstSeenAt: 2 },
@@ -165,6 +176,10 @@ describe("title relevance", () => {
     expect(isTitleRelevant("Financial Analyst")).toBe(false);
     expect(isTitleRelevant("Sales Engineer")).toBe(false);
     expect(isTitleRelevant("Test Analyst")).toBe(false);
+    expect(isTitleRelevant("Technical Sourcer - Data Science/Machine Learning")).toBe(false);
+    expect(isTitleRelevant("Technical Recruiter")).toBe(false);
+    expect(isTitleRelevant("Talent Acquisition Partner, Engineering")).toBe(false);
+    expect(isTitleRelevant("Senior Data Scientist")).toBe(true);
   });
 });
 
@@ -350,6 +365,67 @@ describe("public source parsers", () => {
     expect(jobicy?.sourceUrl).toBe("https://jobicy.com/jobs/12-python-engineer");
   });
 
+  it("falls back to the Jobicy listing URL for privacy, about, LinkedIn, and Inc.com pages", () => {
+    expect(isThinApplyUrl("https://www.magicschool.ai")).toBe(true);
+    expect(isThinApplyUrl("https://example.com/privacy")).toBe(true);
+    expect(isThinApplyUrl("https://example.com/about-us")).toBe(true);
+    expect(isThinApplyUrl("https://www.linkedin.com/in/jane-doe")).toBe(true);
+    expect(isThinApplyUrl("https://www.inc.com/magazine/story")).toBe(true);
+    expect(isThinApplyUrl("https://boards.greenhouse.io/acme/jobs/123")).toBe(false);
+    const [privacy] = parseJobicy({
+      jobs: [
+        {
+          id: 13,
+          jobTitle: "Python Engineer",
+          companyName: "Ada",
+          url: "https://jobicy.com/jobs/13-python-engineer",
+          jobGeo: "USA",
+          jobDescription: "<p>Apply at https://ada.com/privacy</p>",
+          pubDate: "2026-11-28T00:00:00Z",
+        },
+      ],
+    });
+    expect(privacy?.applyUrl).toBe("https://jobicy.com/jobs/13-python-engineer");
+  });
+
+  it("drops Himalayas jobs whose location list is worldwide rather than US-only", () => {
+    const kept = parseHimalayas({
+      jobs: [
+        {
+          title: "Rockstar Fullstack Developer",
+          companyName: "Manara",
+          guid: "https://himalayas.app/jobs/manara-1",
+          applicationLink: "https://himalayas.app/jobs/manara-1",
+          pubDate: "2026-11-28T00:00:00Z",
+          expiryDate: "2026-12-30T00:00:00Z",
+          excerpt: "<p>Remote</p>",
+          locationRestrictions: ["Argentina", "Australia", "Brazil", "Canada", "Germany", "India", "United Kingdom", "United States"],
+        },
+        {
+          title: "Sr. Data Scientist",
+          companyName: "Truelogic",
+          guid: "https://himalayas.app/jobs/truelogic-1",
+          applicationLink: "https://himalayas.app/jobs/truelogic-1",
+          pubDate: "2026-11-28T00:00:00Z",
+          expiryDate: "2026-12-30T00:00:00Z",
+          excerpt: "<p>Remote, Bogota</p>",
+          locationRestrictions: ["Colombia"],
+        },
+        {
+          title: "Senior Data Engineer",
+          companyName: "Acme",
+          guid: "https://himalayas.app/jobs/acme-1",
+          applicationLink: "https://himalayas.app/jobs/acme-1",
+          pubDate: "2026-11-28T00:00:00Z",
+          expiryDate: "2026-12-30T00:00:00Z",
+          excerpt: "<p>US remote</p>",
+          locationRestrictions: ["United States"],
+        },
+      ],
+    });
+    expect(kept.map((job) => job.companyName)).toEqual(["Acme"]);
+  });
+
   it("drops HN comments that are only an UPDATE / no longer taking applications notice", () => {
     expect(
       parseHnComments(
@@ -384,6 +460,7 @@ describe("public source parsers", () => {
     expect(sql).toContain("!~* '\\y(intern|internship|co-?op)\\y'");
     expect(sql).toContain("~* '\\y(software|developer|fullstack");
     expect(sql).toContain("investment banking");
+    expect(sql).toContain("sourcer");
     expect(sql).not.toContain("description");
   });
 });

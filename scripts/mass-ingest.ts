@@ -83,6 +83,8 @@ function keepUs(job: NormalizedJob, scope: string, workplace: string): boolean {
     usScope: scope,
     workplace,
     locationRaw: job.locationRaw,
+    city: job.city,
+    region: job.region,
     title: job.title,
     descriptionText: job.descriptionText,
   });
@@ -293,9 +295,11 @@ async function reenableTransientBoards(): Promise<void> {
 async function maintain(force = false) {
   await pool.query(`UPDATE jobs SET posted_at = first_seen_at WHERE posted_at IS NULL`);
   // Per-source retain: HN comments stay 40 days; other sources follow retainDays (default 7).
+  const JOBGETHER = `(company_name ILIKE 'jobgether%' OR apply_url ILIKE '%jobgether%' OR apply_url ILIKE '%lever.co/jobgether%')`;
   await pool.query(
     `DELETE FROM jobs j
      WHERE COALESCE(posted_at, first_seen_at) < now() - (CASE WHEN j.source = 'hnhiring' THEN 40 ELSE $1 END) * interval '1 day'
+       AND NOT ${JOBGETHER}
        ${LINKED}`,
     [String(retainDays)],
   );
@@ -313,9 +317,24 @@ async function maintain(force = false) {
       FROM jobs WHERE stale_at IS NULL)
     UPDATE jobs j SET duplicate_of = NULLIF(r.keep, j.id)
     FROM ranked r WHERE r.id = j.id AND j.duplicate_of IS DISTINCT FROM NULLIF(r.keep, j.id)`);
+  // Unmark HN rows collapsed by the old split_part(apply_url, '?', 1) key, then rebuild URL groups
+  // while keeping listing query params (id, gh_jid, jobId, …) and using external_id for HN.
+  await pool.query(`UPDATE jobs SET duplicate_of = NULL WHERE source = 'hnhiring' AND stale_at IS NULL AND duplicate_of IS NOT NULL`);
   await pool.query(`WITH normalized AS (
       SELECT id,
-        lower(regexp_replace(regexp_replace(split_part(split_part(apply_url, '?', 1), '#', 1), '/apply$', ''), '/$', '')) AS url_key,
+        CASE
+          WHEN source = 'hnhiring' THEN 'hn:' || lower(external_id)
+          ELSE lower(regexp_replace(regexp_replace(split_part(split_part(apply_url, '?', 1), '#', 1), '/apply$', ''), '/$', ''))
+            || COALESCE((
+              SELECT '?' || string_agg(lower(m[1]) || '=' || lower(m[2]), '&' ORDER BY lower(m[1]), lower(m[2]))
+              FROM regexp_matches(
+                split_part(apply_url, '#', 1),
+                '[?&](id|gh_jid|job_?id|jobid|jid|ashby_jid|requisition_?id|req_?id|posting_?id)=([^&]*)',
+                'gi'
+              ) AS m
+              WHERE position('/' || lower(m[2]) || '/' in lower(split_part(split_part(apply_url, '?', 1), '#', 1)) || '/') = 0
+            ), '')
+        END AS url_key,
         length(description_text) AS richness,
         first_seen_at
       FROM jobs
@@ -351,6 +370,14 @@ async function maintain(force = false) {
       AND c.last_synced_at > j.last_seen_at + interval '1 hour'`);
   await pool.query(`UPDATE jobs SET stale_at = now()
     WHERE stale_at IS NULL AND source IN ('himalayas', 'jobicy') AND us_scope = 'non_us'`);
+  // Jobgether leftovers: mark stale even when job_states/bulk_items would block a DELETE.
+  await pool.query(
+    `UPDATE jobs SET stale_at = now()
+     WHERE stale_at IS NULL
+       AND ${JOBGETHER}
+       AND COALESCE(posted_at, first_seen_at) < now() - $1 * interval '1 day'`,
+    [String(retainDays)],
+  );
   await pool.query(`DELETE FROM companies c
     WHERE c.source = 'hnhiring'
       AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.company_id = c.id)`);
@@ -360,7 +387,7 @@ async function maintain(force = false) {
   if (force || (await liveJobs()) > MAX_JOBS || mb > HARD_MB) {
     console.log(`storage: ${mb}MB on disk, compacting to jobs posted within ${retainDays} days`);
     await pool.query(
-      `DELETE FROM jobs j WHERE (stale_at IS NOT NULL OR COALESCE(posted_at, first_seen_at) < now() - (CASE WHEN j.source = 'hnhiring' THEN 40 ELSE $1 END) * interval '1 day') ${LINKED}`,
+      `DELETE FROM jobs j WHERE (stale_at IS NOT NULL OR (COALESCE(posted_at, first_seen_at) < now() - (CASE WHEN j.source = 'hnhiring' THEN 40 ELSE $1 END) * interval '1 day' AND NOT ${JOBGETHER})) ${LINKED}`,
       [String(retainDays)],
     );
     await pool.query("VACUUM (ANALYZE) jobs").catch(() => undefined);

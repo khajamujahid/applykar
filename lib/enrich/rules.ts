@@ -28,7 +28,7 @@ const US_STATE_NAMES =
   "alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|new york|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|washington|west virginia|wisconsin|wyoming|district of columbia";
 
 const NON_US_PLACES =
-  "united kingdom|england|scotland|wales|london|germany|deutschland|france|paris|india|bangalore|canada|toronto|vancouver|australia|sydney|singapore|japan|tokyo|netherlands|amsterdam|ireland|dublin|brazil|mexico|spain|madrid|italy|sweden|stockholm|norway|denmark|finland|poland|portugal|israel|china|beijing|korea|seoul|taiwan|switzerland|geneva|zurich|europe|european union|uae|dubai|emea|apac|latam|latin america|berlin|munich|amsterdam|bengaluru|hyderabad|pune|czechia|czech republic|czech|malaysia|romania|pakistan|ukraine|hungary|austria|belgium|greece|turkey|thailand|vietnam|philippines|indonesia|argentina|chile|colombia|peru|nigeria|kenya|south africa|egypt|saudi arabia|hong kong|new zealand|united arab emirates|bucharest|prague|kuala lumpur|islamabad|lahore|karachi|warsaw|krakow|lisbon|barcelona|frankfurt|hamburg|stuttgart|leusden|utrecht|tel aviv|montreal|ottawa|melbourne|brisbane|auckland|mexico city|sao paulo|cork|munich";
+  "united kingdom|england|scotland|wales|london|germany|deutschland|france|paris|india|bangalore|canada|toronto|vancouver|australia|sydney|singapore|japan|tokyo|netherlands|amsterdam|ireland|dublin|brazil|mexico|spain|madrid|italy|sweden|stockholm|norway|denmark|finland|poland|portugal|israel|china|beijing|korea|seoul|taiwan|switzerland|geneva|zurich|europe|european union|uae|dubai|emea|apac|latam|latin america|berlin|munich|amsterdam|bengaluru|hyderabad|pune|czechia|czech republic|czech|malaysia|romania|pakistan|ukraine|hungary|austria|belgium|greece|turkey|thailand|vietnam|philippines|indonesia|argentina|chile|colombia|peru|nigeria|kenya|south africa|egypt|saudi arabia|hong kong|new zealand|united arab emirates|bucharest|prague|kuala lumpur|islamabad|lahore|karachi|warsaw|krakow|lisbon|barcelona|frankfurt|hamburg|stuttgart|leusden|utrecht|tel aviv|montreal|ottawa|melbourne|brisbane|auckland|mexico city|sao paulo|cork|munich|bogota|bogotá|medellin|cali";
 
 const ISO_NON_US = new Set([
   "gb",
@@ -326,6 +326,25 @@ function segmentUs(segment: string): "us" | "non_us" | "unknown" {
   return "unknown";
 }
 
+/** True when a location is a worldwide country list (US mentioned among several other countries). */
+export function isWorldwideCountryList(text: string | null | undefined): boolean {
+  if (!text?.trim()) return false;
+  const parts = text
+    .split(/\s*[,|;]\s*/)
+    .map((part) => part.trim())
+    .filter((part) => part && !/^remote(?:\s+only)?$/i.test(part));
+  let us = 0;
+  let foreign = 0;
+  for (const part of parts) {
+    if (hasExplicitUsCountry(part) || /^(us|usa)$/i.test(part)) {
+      us += 1;
+      continue;
+    }
+    if (hasNonUsSignal(part) || hasSafeForeignIso(part) || ISO_NON_US.has(part.toLowerCase())) foreign += 1;
+  }
+  return foreign >= 2 && (us >= 1 || foreign >= 3);
+}
+
 export function detectUsScope(input: {
   location?: string | null;
   city?: string | null;
@@ -333,17 +352,18 @@ export function detectUsScope(input: {
   country?: string | null;
   description?: string | null;
 }): UsScope {
-  const country = (input.country ?? "").trim().toLowerCase();
-  if (country === "us" || country === "usa" || country === "united states" || country === "united states of america") {
-    return "us";
-  }
-  if (ISO_NON_US.has(country) || hasNonUsSignal(country)) return "non_us";
-
   const place = [input.location, input.city, input.region].filter(Boolean).join(", ");
+  if (isWorldwideCountryList(place)) return "non_us";
+
+  const country = (input.country ?? "").trim().toLowerCase();
   const segments = place ? place.split(/\s*[|;]\s*/) : [];
   const labels = segments.map(segmentUs);
   if (labels.includes("us")) return "us";
   if (labels.includes("non_us")) return "non_us";
+  if (ISO_NON_US.has(country) || hasNonUsSignal(country)) return "non_us";
+  if (country === "us" || country === "usa" || country === "united states" || country === "united states of america") {
+    return "us";
+  }
 
   const description = input.description ?? "";
   if (
