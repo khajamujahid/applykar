@@ -178,9 +178,9 @@ export function AiPanel({
         <Sparkles className="size-6 fill-white" />
       </button>
       <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
-        <SheetContent side="bottom" showCloseButton className="h-[min(92vh,760px)] gap-0 overflow-hidden p-0 lg:hidden">
+        <SheetContent side="bottom" showCloseButton className="gap-0 overflow-hidden p-0 lg:hidden data-[side=bottom]:h-[min(92vh,760px)] data-[side=bottom]:max-h-[min(92vh,760px)]">
           <SheetTitle className="sr-only">Applykar AI</SheetTitle>
-          <div className="flex h-full min-h-0 flex-col bg-white">{renderBody()}</div>
+          <div className="flex h-full min-h-0 flex-col overflow-hidden bg-white">{renderBody()}</div>
         </SheetContent>
       </Sheet>
     </>
