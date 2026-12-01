@@ -8,7 +8,9 @@ import type { AnswerRecord } from "@/lib/domain";
 import { matchOption } from "@/lib/profile/answer-catalog";
 import { planForm, type Applicant, type AutoAnswerer, type FormQuestion } from "@/lib/apply/plan";
 import { assertApplyHost, type ApplySource } from "@/lib/apply/hosts";
-import { challengeResult } from "@/lib/apply/challenge";
+import { blockedResult, challengeResult, isTypedHumanCheck } from "@/lib/apply/challenge";
+import { unglueChoiceLabel } from "@/lib/apply/labels";
+import { smartRecruitersUrls } from "@/lib/apply/session";
 
 /** Text a career site shows only after a successful submit. Applied is set only when this appears. */
 export const CONFIRM_RE =
@@ -37,7 +39,7 @@ export type ApplyRequest = {
 };
 
 export type ApplyResult = {
-  status: "applied" | "skipped" | "failed" | "ready";
+  status: "applied" | "skipped" | "failed" | "ready" | "blocked";
   /** Answers that were filled into the form (label -> value). */
   answers?: { question: string; answer: string }[];
   missing: string[];
@@ -49,6 +51,18 @@ export type ApplyResult = {
 };
 
 
+/** Visible + HTML text across frames, so WAF pages in widgets still classify as blocked. */
+async function pageText(page: Page): Promise<string> {
+  const parts = [await page.title().catch(() => ""), await page.content().catch(() => "")];
+  for (const frame of page.frames()) {
+    parts.push(await frame.locator("body").innerText().catch(() => ""));
+  }
+  return parts.join("\n");
+}
+
+const BLOCKED_PAGE_RE =
+  /403 error|request could not be satisfied|attention required|cf-error|access denied|sorry, you have been blocked|verification required|slide right to secure|unusual activity from your (device|network)|datadome/i;
+
 /** True when a visible CAPTCHA / bot-check puzzle is on the page. Invisible badges are ignored. */
 export let lastChallenge = "";
 export async function hasVerificationChallenge(page: Page): Promise<boolean> {
@@ -56,7 +70,7 @@ export async function hasVerificationChallenge(page: Page): Promise<boolean> {
   for (const frame of page.frames()) {
     const body = frame.locator("body");
     const text = await body.innerText().catch(() => "");
-    if (!/click the \w+ matching|please complete the security check|verify you are (a )?human|i am not a robot/i.test(text)) continue;
+    if (!/click the \w+ matching|complete the security check|verify you are (a )?human|confirm you are human|i am not a robot|place the correct animal|fits the grid pattern|please solve|select all images|slide right to secure/i.test(text)) continue;
     if (await body.isVisible().catch(() => false)) {
       lastChallenge = "challenge text";
       return true;
@@ -100,7 +114,12 @@ export async function hasVerificationChallenge(page: Page): Promise<boolean> {
 const readInPage = new Function(readFileSync(fileURLToPath(new URL("./read-questions.js", import.meta.url)), "utf8")) as () => FormQuestion[];
 
 export async function readQuestions(page: Page, _source: ApplySource): Promise<FormQuestion[]> {
-  return page.evaluate(readInPage);
+  const questions = await page.evaluate(readInPage);
+  return questions.map((question) =>
+    question.kind === "choice" && question.options.length
+      ? { ...question, label: unglueChoiceLabel(question.label, question.options) || question.label }
+      : question,
+  );
 }
 
 function cssEscape(value: string): string {
@@ -268,7 +287,19 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   const T0 = Date.now();
   const mark = (m: string) => process.env.APPLY_DEBUG && console.log(`@${Date.now() - T0}ms ${m}`);
   if (!options?.skipNavigation) {
-    await page.goto(request.url, { waitUntil: "domcontentloaded", timeout: 45_000 });
+    const targets = request.source === "smartrecruiters" ? smartRecruitersUrls(request.url) : [request.url];
+    let opened = false;
+    for (const target of targets) {
+      const resp = await page.goto(target, { waitUntil: "domcontentloaded", timeout: 45_000 }).catch(() => null);
+      const body = await pageText(page);
+      const blocked = (resp && resp.status() === 403) || BLOCKED_PAGE_RE.test(body);
+      if (blocked) continue;
+      opened = true;
+      break;
+    }
+    if (!opened && request.source === "smartrecruiters") {
+      return blockedResult(null, "The career site blocked the application form (CloudFront or WAF). Status: blocked. Open the original job link to apply.");
+    }
     await page.locator("form label, form input").first().waitFor({ timeout: 12_000 }).catch(() => undefined);
     // React boards (Greenhouse, Ashby) re-render after hydration and wipe anything typed earlier.
     await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
@@ -277,7 +308,7 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     const preview = await readQuestions(page, request.source);
     const hasIdentity = preview.some((question) => /email|first name|full name|^name\b/i.test(question.label));
     if (!hasIdentity) {
-      const apply = page.locator("a, button, [role='button'], input[type='button'], input[type='submit']").filter({ hasText: /interested|apply now|apply for this job|apply for this position|apply to (this )?(position|job|role)|start application|^apply$/i }).first();
+      const apply = page.locator("a, button, [role='button'], input[type='button'], input[type='submit']").filter({ hasText: /interested|get started|continue as guest|apply now|apply for this job|apply for this position|apply to (this )?(position|job|role)|start application|^apply$/i }).first();
       if (await apply.count()) {
         // Stay in this tab so Cloudflare / session cookies from the posting page are kept.
         await page.evaluate(() => document.querySelectorAll("a[target]").forEach((a) => a.setAttribute("target", "_self")));
@@ -295,11 +326,14 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   mark("form ready");
   const questions = await readQuestions(page, request.source);
   mark(`read ${questions.length} questions`);
+  if (questions.some((q) => isTypedHumanCheck(q.label))) {
+    return challengeResult(null, "The form asks you to type a phrase to prove you are a person. Applykar will not auto-fill or bypass it.");
+  }
   if (questions.length === 0) {
-    const text = (await page.locator("body").innerText().catch(() => "")).slice(0, 4000);
-    const blocked = /403 error|request could not be satisfied|attention required|cf-error|access denied|sorry, you have been blocked/i.test(text);
+    const text = await pageText(page);
+    const blocked = BLOCKED_PAGE_RE.test(text);
     const closed = /couldn'?t find anything here|no longer (available|accepting|open)|(posting|job|position) (has been |was )?(closed|filled|removed)|page not found|\b404\b/i.test(text);
-    if (blocked) return challengeResult(null, "The career site blocked the application form (Cloudflare or bot check). Open the original job link to apply.");
+    if (blocked) return blockedResult(null, "The career site blocked the application form (CloudFront or WAF). Status: blocked. Open the original job link to apply.");
     return { status: "failed", missing: [], proofNote: null, screenshotPath: null, error: closed ? "This job posting is closed or was removed by the employer." : "No application form was found." };
   }
   const plan = planForm(questions, request.answers, request.applicant, request.autoAnswer);

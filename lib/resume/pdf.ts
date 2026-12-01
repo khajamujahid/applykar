@@ -1,5 +1,6 @@
 /** HTML -> PDF with Chromium (same engine Tsenta's PDFs come from). Works with local Playwright or a serverless Chromium. */
 import type { Browser } from "playwright-core";
+import { APPLY_LAUNCH_ARGS } from "@/lib/apply/session";
 import type { ResumeData } from "@/lib/resume/types";
 import { renderResumeHtml } from "@/lib/resume/render";
 
@@ -33,14 +34,14 @@ export async function launchChromium(): Promise<Browser> {
     // The binary can still be busy for a moment right after it is written; retry briefly instead of failing the run.
     for (let attempt = 1; ; attempt++) {
       try {
-        return await chromium.launch({ args: serverless.args, executablePath, headless: true });
+        return await chromium.launch({ args: [...serverless.args, ...APPLY_LAUNCH_ARGS], executablePath, headless: true });
       } catch (error) {
         if (attempt >= 4 || !/ETXTBSY|EBUSY/.test(String(error))) throw error;
         await new Promise((r) => setTimeout(r, 250 * attempt));
       }
     }
   }
-  return chromium.launch({ headless: true });
+  return chromium.launch({ headless: true, args: APPLY_LAUNCH_ARGS });
 }
 
 /**

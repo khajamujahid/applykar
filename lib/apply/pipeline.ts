@@ -15,7 +15,8 @@ import { applications, jobDetails, jobs, companies, ownerSettings, profiles, tai
 import type { ApplicationStatus } from "@/lib/domain";
 import { fetchJobDescription } from "@/lib/jobs/details";
 import { applyTarget } from "@/lib/apply/hosts";
-import { CAPTCHA_MISSING, isHumanChallenge } from "@/lib/apply/challenge";
+import { CAPTCHA_MISSING, isHumanChallenge, isSiteBlocked } from "@/lib/apply/challenge";
+import { applyContextOptions, stealthPage } from "@/lib/apply/session";
 import { mailWaiter } from "@/lib/apply/mail-wait";
 import { OWNER_NAME } from "@/lib/profile/defaults";
 import { getAnswers, getProfile, rememberQuestions, saveAutoAnswers } from "@/lib/services/profiles";
@@ -294,10 +295,11 @@ export async function processApplication(
     const base = (profileRow?.resumeData as ResumeData | null)?.personalInformation ? (profileRow!.resumeData as ResumeData) : parseResumeText(resumeText);
     const ctx: AutoContext = { resumeText, resume: base, job: { title: job.title, companyName: job.companyName } };
     browser = shared ?? (await launch());
-    const context = await browser.newContext({ viewport: { width: 1280, height: 1600 } });
+    const context = await browser.newContext(applyContextOptions());
     try {
       // Tailor the resume while the application form loads (both in the same browser).
       const page = await context.newPage();
+      await stealthPage(page as never);
       await trimPage(page as never);
       const resumeP = resumeForApplication(app, browser, base);
       await addEvent(app.id, "applying", submit ? "Submitting: tailoring your resume and filling the form" : "Filling the form (Background auto-apply is off; it will stop before submit)");
@@ -359,6 +361,15 @@ export async function processApplication(
         });
         return "ready_for_review";
       }
+      if (isSiteBlocked(result.error, result.proofNote, result.missing, result.status)) {
+        await addEvent(app.id, "needs_info", `Needs you: blocked. The career site refused the automated browser (CloudFront/WAF). Open the original job link to apply (${secs()}).`, {
+          ...common,
+          status: "needs_info",
+          missing: ["Needs you: blocked"],
+          proofNote: result.proofNote ?? "Needs you: blocked. Open the original job link to apply. Applykar will not bypass it.",
+        });
+        return "needs_info";
+      }
       if (isHumanChallenge(result.error, result.proofNote, result.missing)) {
         const where = result.error?.match(/captcha (before submit|after Submit was clicked) \(([^)]*)\)/);
         await addEvent(app.id, "needs_info", `Needs you: captcha${where ? ` (${where[1]}: ${where[2]})` : ""}. Open the job and finish it yourself. Applykar will not bypass it.`, {
@@ -395,7 +406,7 @@ export async function processApplication(
 /**
  * Hard time limit per application by ATS, so one slow or stuck form can't eat a whole queue run.
  * Simple hosted forms finish in 5-25s; multi-page or account-based ATSs get longer. Greenhouse/Workday include
- * room for an emailed verification code (mail-wait polls up to ~2 minutes).
+ * room for an emailed verification code (mail-wait polls up to ~4 minutes).
  */
 export function atsDeadlineMs(source: string): number {
   const override = Number(process.env.APPLY_DEADLINE_MS || 0);
@@ -412,7 +423,9 @@ export function atsDeadlineMs(source: string): number {
     smartrecruiters: 90_000,
     greenhouse: 150_000,
     icims: 180_000,
-    workday: 240_000,
+    workday: 420_000,
+    taleo: 120_000,
+    successfactors: 120_000,
   };
   return limits[source] ?? 90_000;
 }

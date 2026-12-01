@@ -20,6 +20,58 @@ async function shot(page: Page, source: string): Promise<string | null> {
 
 const clean = (text: string) => text.replace(/[*✱]/g, "").replace(/\s+/g, " ").trim();
 
+async function dismissWorkdayNotices(page: Page) {
+  const selectors = [
+    "#onetrust-accept-btn-handler",
+    "#onetrust-reject-all-handler",
+    ".onetrust-close-btn-handler",
+    "[data-automation-id='legalNoticeAcceptButton']",
+    "[data-automation-id='cookieAcceptButton']",
+    "[data-automation-id='wd-popup-close']",
+  ];
+  for (const sel of selectors) {
+    const btn = page.locator(sel).first();
+    if (await btn.isVisible().catch(() => false)) {
+      await btn.click({ force: true }).catch(() => undefined);
+      await page.waitForTimeout(400);
+    }
+  }
+  const named = page.getByRole("button", { name: /^(accept all|accept cookies|accept all cookies|accept|agree|i agree|got it|allow all|ok|close)$/i }).first();
+  if (await named.isVisible().catch(() => false)) await named.click({ force: true }).catch(() => undefined);
+}
+
+async function checkByLabel(scope: { locator: Page["locator"] }, checkbox: Locator) {
+  const clickLabel = async () => {
+    const id = await checkbox.getAttribute("id").catch(() => null);
+    if (id) {
+      const label = scope.locator(`label[for="${id}"]`).first();
+      if ((await label.count()) > 0) {
+        await label.click({ force: true }).catch(() => undefined);
+        return;
+      }
+    }
+    await checkbox
+      .evaluate((el: HTMLInputElement) => {
+        const label = el.closest("label") || (el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`) : null);
+        if (label instanceof HTMLElement) label.click();
+        else {
+          el.checked = true;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      })
+      .catch(() => undefined);
+  };
+  if ((await checkbox.count()) === 0) return;
+  if (await checkbox.isVisible().catch(() => false)) {
+    const ok = await checkbox.check({ force: true }).then(() => true).catch(() => false);
+    if (!ok) await clickLabel();
+    return;
+  }
+  await clickLabel();
+}
+
+
 async function workdayAuthFields(page: Page, email: string, password: string) {
   const dialog = page.getByRole("dialog").or(page.locator("[aria-modal='true']")).first();
   const scope = (await dialog.isVisible().catch(() => false)) ? dialog : page;
@@ -291,7 +343,11 @@ async function fieldHasValue(field: WorkdayField): Promise<boolean> {
     return text.length > 0 && !/select one|^select$/i.test(text);
   }
   const input = c.locator("input:not([type='hidden']):not([type='checkbox']), textarea").first();
-  if ((await input.count()) > 0) return ((await input.inputValue().catch(() => "")) || "").trim().length > 0;
+  if ((await input.count()) > 0) {
+    const value = ((await input.inputValue().catch(() => "")) || "").trim();
+    if (!value || /^m+$|^y+$|^d+$|^MM\/?YYYY$/i.test(value) || /^current value is MM/i.test(value)) return false;
+    return true;
+  }
   return false;
 }
 
@@ -311,10 +367,26 @@ async function typeWorkdayDate(group: Locator, id: string, when: { month: string
   if ((await box.count()) === 0) return;
   // Workday prefills dates when it parses the uploaded resume; typing again into a filled segment garbles it ("2201").
   const current = ((await box.innerText().catch(() => "")) || "").replace(/\s+/g, " ");
-  const m = current.match(/current value is (\d{1,2}\/)?(\d{4})/);
-  if (m && m[2] === when.year && (!m[1] || Number(m[1].slice(0, -1)) === Number(when.month))) return;
+  if (/current value is MM\/?Y/i.test(current)) {
+    /* placeholder, not a value */
+  } else {
+    const m = current.match(/current value is (\d{1,2}\/)?(\d{4})/);
+    if (m && m[2] === when.year && (!m[1] || Number(m[1].slice(0, -1)) === Number(when.month))) return;
+  }
   const month = box.locator("[data-automation-id='dateSectionMonth-input']").first();
   const year = box.locator("[data-automation-id='dateSectionYear-input']").first();
+  if ((await month.count()) === 0) {
+    const combined = box.locator("input:not([type='hidden']):not([type='checkbox'])").first();
+    if ((await combined.count()) > 0) {
+      const shown = ((await combined.inputValue().catch(() => "")) || "").trim();
+      if (shown && shown !== "MM/YYYY" && !/^m+\/?y+$/i.test(shown)) return;
+      await combined.click({ force: true }).catch(() => undefined);
+      await combined.fill("").catch(() => undefined);
+      await combined.type(`${when.month}/${when.year}`, { delay: 60 }).catch(() => undefined);
+      await combined.press("Tab").catch(() => undefined);
+      return;
+    }
+  }
   // Clear whatever Workday prefilled before typing, then check the segment and retry once.
   const typeSegment = async (seg: Locator, value: string) => {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -353,7 +425,10 @@ async function fillWorkdayHistory(page: Page, request: ApplyRequest) {
   const sectionOf = (key: string) => page.locator(`[role='group'][aria-labelledby='${key}-section']`).first();
   const groups = (key: string) => page.locator(`[role='group'][aria-labelledby^='${key}-'][aria-labelledby$='-panel']`);
   const addIn = async (key: string) => {
-    const add = sectionOf(key).locator("button[data-automation-id='add-button']").last();
+    const add = sectionOf(key)
+      .locator("button[data-automation-id='add-button'], button[data-automation-id='addMore']")
+      .or(sectionOf(key).getByRole("button", { name: /^(add|add another|add work experience|add education)/i }))
+      .last();
     if (!(await add.isVisible().catch(() => false))) return false;
     const before = await groups(key).count();
     await add.click({ force: true }).catch(() => undefined);
@@ -361,11 +436,27 @@ async function fillWorkdayHistory(page: Page, request: ApplyRequest) {
     return (await groups(key).count()) > before;
   };
 
-  // Work experience: one entry per resume role (max 4), only if none exist yet.
-  if ((await sectionOf("Work-Experience").count()) > 0 && (await groups("Work-Experience").count()) === 0) {
+  const groupEmpty = async (group: Locator, ids: string[]) => {
+    for (const id of ids) {
+      const input = group.locator(`[data-automation-id='formField-${id}'] input, [data-automation-id='formField-${id}'] textarea`).first();
+      if ((await input.count()) > 0 && (((await input.inputValue().catch(() => "")) || "").trim())) return false;
+    }
+    return true;
+  };
+
+  // Work experience: fill a blank default entry or add one per resume role (max 4).
+  if ((await sectionOf("Work-Experience").count()) > 0) {
+    let slot = 0;
     for (const role of resume.workExperience.slice(0, 4)) {
-      if (!(await addIn("Work-Experience"))) break;
-      const group = groups("Work-Experience").last();
+      while ((await groups("Work-Experience").count()) <= slot) {
+        if (!(await addIn("Work-Experience"))) break;
+      }
+      if ((await groups("Work-Experience").count()) <= slot) break;
+      const group = groups("Work-Experience").nth(slot);
+      if (!(await groupEmpty(group, ["jobTitle", "companyName"]))) {
+        slot += 1;
+        continue;
+      }
       await fillGroupText(group, "jobTitle", role.role);
       await fillGroupText(group, "companyName", role.company.replace(/\s*\(client:.*\)$/i, "") || role.company);
       await fillGroupText(group, "location", role.location);
@@ -378,6 +469,7 @@ async function fillWorkdayHistory(page: Page, request: ApplyRequest) {
         if ((await current.count()) > 0) await current.check({ force: true }).catch(() => undefined);
       }
       await fillGroupText(group, "roleDescription", role.responsibilities.slice(0, 4).map((b) => `• ${b}`).join("\n"));
+      slot += 1;
     }
   }
 
@@ -515,6 +607,7 @@ async function uploadWorkdayResume(page: Page, request: ApplyRequest) {
 }
 
 async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<string[]> {
+  await dismissWorkdayNotices(page).catch(() => undefined);
   await uploadWorkdayResume(page, request).catch(() => undefined);
   await fillWorkdayHistory(page, request).catch(() => undefined);
   await fillWorkdaySelfId(page, request).catch(() => undefined);
@@ -580,6 +673,7 @@ export async function applyWorkday(page: Page, request: ApplyRequest): Promise<A
   // Multi-step account flows render slowly; the 6s fast-fill default is too short here.
   page.setDefaultTimeout(20_000);
   await page.goto(request.url, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  await dismissWorkdayNotices(page).catch(() => undefined);
   const apply = page.locator("[data-automation-id='adventureButton']").first();
   let found = await apply.waitFor({ timeout: 20_000 }).then(() => true).catch(() => false);
   if (!found) {
@@ -597,6 +691,7 @@ export async function applyWorkday(page: Page, request: ApplyRequest): Promise<A
     return { status: "failed", missing: [], proofNote: null, screenshotPath: null, error: closed ? "This job posting is closed or was removed by the employer." : "The Workday page has no Apply button (the posting may be closed). Open the original job link." };
   }
   await apply.click();
+  await dismissWorkdayNotices(page).catch(() => undefined);
   const manual = page.locator("[data-automation-id='applyManually']").first();
   if (await manual.isVisible({ timeout: 8000 }).catch(() => false)) await manual.click();
   // Serverless Chromium renders slower: wait for whichever comes first (account wall, sign-in, or the first form step).
@@ -650,14 +745,29 @@ export async function applyWorkday(page: Page, request: ApplyRequest): Promise<A
       }
       await workdayAuthFields(page, request.applicant?.email ?? "", password);
     }
-    if (/verify your (?:email|account)|verification email/i.test(await page.locator("body").innerText())) {
-      const verifyUrl = request.verification ? await request.verification.getLink(request.employer) : null;
-      if (!verifyUrl) {
-        return { status: "failed", missing: [], proofNote: null, screenshotPath: await shot(page, "workday"), error: "Workday sent a verification email that has not arrived yet." };
+    if (/verify your (?:email|account)|verification email|resend account verification/i.test(await page.locator("body").innerText())) {
+      const started = Date.now();
+      const maxMs = Number(process.env.WORKDAY_VERIFY_WAIT_MS || 180_000);
+      let resent = false;
+      while (Date.now() - started < maxMs) {
+        const verifyUrl = request.verification ? await request.verification.getLink(request.employer) : null;
+        if (verifyUrl) {
+          await page.goto(verifyUrl, { waitUntil: "domcontentloaded" });
+          await page.goto(request.url, { waitUntil: "domcontentloaded" });
+          return applyWorkday(page, { ...request, answers: request.answers });
+        }
+        if (!resent) {
+          const resend = page.getByRole("button", { name: /resend/i }).or(page.getByRole("link", { name: /resend/i })).first();
+          if (await resend.isVisible().catch(() => false)) {
+            await resend.click({ force: true }).catch(() => undefined);
+            resent = true;
+          }
+        }
+        // getLink already polls; if there is no waiter, pause here and look again.
+        if (!request.verification) await page.waitForTimeout(15_000);
+        else break;
       }
-      await page.goto(verifyUrl, { waitUntil: "domcontentloaded" });
-      await page.goto(request.url, { waitUntil: "domcontentloaded" });
-      return applyWorkday(page, { ...request, answers: request.answers });
+      return { status: "failed", missing: [], proofNote: null, screenshotPath: await shot(page, "workday"), error: "Workday sent a verification email that has not arrived yet." };
     }
   }
 
@@ -740,12 +850,18 @@ export async function applyIcims(page: Page, request: ApplyRequest): Promise<App
   if (await email.isVisible({ timeout: 8000 }).catch(() => false)) {
     await email.fill(request.applicant?.email ?? "");
     const consent = frame.locator("input[type='checkbox'][name*='accept' i], input[type='checkbox'][id*='privacy' i]").first();
-    const consentRequired = (await consent.count()) > 0;
+    const consentPresent = (await consent.count()) > 0;
+    const consentLabel = consentPresent
+      ? ((await frame.locator(`label[for="${(await consent.getAttribute("id")) ?? ""}"]`).first().innerText().catch(() => "")) || (await consent.evaluate((el) => el.closest("label")?.textContent || el.getAttribute("aria-label") || "").catch(() => "")) || "")
+      : "";
+    const consentRequired = consentPresent && (/\*|required|i (have )?read|i accept|privacy policy|terms/i.test(consentLabel) || (await consent.getAttribute("aria-required").catch(() => "")) === "true" || (await consent.evaluate((el: HTMLInputElement) => el.required).catch(() => false)));
     // Sign in / create the account even when submit is off; only the final application submit is held back.
     if (consentRequired && !savedValue(request.answers, "privacy_consent")) {
       return { status: "skipped", missing: ["Privacy policy consent (saved answer privacy_consent)"], proofNote: null, screenshotPath: await shot(page, "icims") };
     }
-    if (consentRequired) await consent.check({ force: true });
+    if (consentPresent && (!consentRequired || savedValue(request.answers, "privacy_consent"))) {
+      await checkByLabel(frame, consent);
+    }
     const next = frame
       .getByRole("button", { name: /^(next|continue|submit|sign in|create account)$/i })
       .or(frame.locator("#enterEmailSubmitButton, button[type='submit'], input[type='submit']"))
@@ -785,6 +901,9 @@ export async function applyIcims(page: Page, request: ApplyRequest): Promise<App
   }
   // Profile and question pages: fill known answers, stop on unknown required ones.
   for (let step = 0; step < 8; step += 1) {
+    if (await hasVerificationChallenge(page)) {
+      return challengeResult(await shot(page, "icims"));
+    }
     frame = await icimsFrame(page);
     const questions = (await frame
       .locator("label")

@@ -21,8 +21,8 @@ export async function refreshInbox(): Promise<void> {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Wait up to ~2 minutes for a code/link from this employer that arrived after the apply started. */
-export function mailWaiter(profileId: string, since: Date, attempts = Number(process.env.MAIL_WAIT_ATTEMPTS || 8)) {
+/** Wait up to ~4 minutes for a code/link from this employer that arrived after the apply started. */
+export function mailWaiter(profileId: string, since: Date, attempts = Number(process.env.MAIL_WAIT_ATTEMPTS || 16)) {
   const after = new Date(since.getTime() - 60_000);
   async function poll<T>(lookup: () => Promise<T | null>): Promise<T | null> {
     for (let i = 0; i < attempts; i += 1) {
@@ -31,7 +31,7 @@ export function mailWaiter(profileId: string, since: Date, attempts = Number(pro
       await refreshInbox();
       const again = await lookup();
       if (again) return again;
-      await sleep(12_000);
+      await sleep(Number(process.env.MAIL_WAIT_MS || 15_000));
     }
     return null;
   }

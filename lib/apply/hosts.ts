@@ -1,5 +1,7 @@
 import { BOARD_SOURCES, type BoardSource } from "@/lib/domain";
 
+/** Career-page ATS the engine can fill, including hosts not in the jobs source enum. */
+
 const ALLOWED_HOSTS = [
   "boards.greenhouse.io",
   "job-boards.greenhouse.io",
@@ -19,12 +21,19 @@ const ALLOWED_HOSTS = [
   "applytojob.com",
   "jazz.co",
   "applicantpro.com",
+  "smartr.me",
+  "tbe.taleo.net",
+  "taleo.net",
+  "sapsf.com",
+  "sapsf.eu",
+  "successfactors.com",
+  "successfactors.eu",
   "localhost",
   "127.0.0.1",
 ];
 
-/** Every career-page ATS in the feed can be opened and filled. Adzuna/USAJobs/JSearch are aggregators, not apply targets. */
-export type ApplySource = BoardSource;
+/** Every career-page ATS in the feed can be opened and filled, plus Taleo/SuccessFactors URL applies. */
+export type ApplySource = BoardSource | "taleo" | "successfactors";
 
 const BOARD_SET = new Set<string>(BOARD_SOURCES);
 
@@ -43,6 +52,8 @@ export function sourceFromUrl(url: string): ApplySource | null {
     if (host.endsWith(".breezy.hr") || host === "breezy.hr") return "breezy";
     if (host.includes("rippling.com")) return "rippling";
     if (host.endsWith(".applytojob.com") || host.endsWith(".jazz.co") || host.endsWith(".applicantpro.com")) return "jazzhr";
+    if (host.includes("taleo.net")) return "taleo";
+    if (host.includes("sapsf.com") || host.includes("sapsf.eu") || host.includes("successfactors.com") || host.includes("successfactors.eu")) return "successfactors";
     return null;
   } catch {
     return null;
@@ -54,9 +65,9 @@ export function assertApplyHost(url: string, source?: ApplySource): void {
   const host = parsed.hostname;
   const okProtocol = parsed.protocol === "https:" || host === "localhost" || host === "127.0.0.1";
   if (!okProtocol) throw new Error("Applykar only opens https application pages.");
-  if (source && BOARD_SET.has(source)) return;
+  if (source && (BOARD_SET.has(source) || source === "taleo" || source === "successfactors")) return;
   if (!ALLOWED_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`))) {
-    throw new Error("Applykar only fills forms on supported career sites (Greenhouse, Lever, Ashby, Workday, iCIMS, SmartRecruiters, Workable, Recruitee, BambooHR, Breezy, Rippling, JazzHR).");
+    throw new Error("Applykar only fills forms on supported career sites (Greenhouse, Lever, Ashby, Workday, iCIMS, SmartRecruiters, Workable, Recruitee, BambooHR, Breezy, Rippling, JazzHR, Taleo, SuccessFactors).");
   }
 }
 

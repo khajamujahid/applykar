@@ -1,6 +1,7 @@
 import type { AnswerRecord } from "@/lib/domain";
 import { cleanQuestion, matchAnswerKey, matchOption } from "@/lib/profile/answer-catalog";
 import { ruleAnswer } from "@/lib/profile/rules";
+import { CAPTCHA_MISSING, isTypedHumanCheck } from "@/lib/apply/challenge";
 
 export type FormQuestion = {
   id: string;
@@ -99,6 +100,17 @@ export function planForm(questions: FormQuestion[], answers: AnswerRecord[], app
 
   for (const question of questions) {
     const label = cleanQuestion(question.label);
+    if (isTypedHumanCheck(label) || isTypedHumanCheck(question.label)) {
+      missing.push(CAPTCHA_MISSING);
+      continue;
+    }
+    // Calendar "today's date" fields (not legal signature boxes) take today's date.
+    if (/today['’]?s date|^date \(mm\/dd\/yyyy\)/i.test(label) && !/birth|start date|available|end date|graduation|signature/i.test(label)) {
+      const now = new Date();
+      const value = `${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}/${now.getFullYear()}`;
+      planned.push({ id: question.id, label, value, kind: "text" });
+      continue;
+    }
     if (question.kind === "file" || /resume|curriculum vitae|\bcv\b/i.test(label)) {
       resume = true;
       continue;
