@@ -349,6 +349,26 @@ async function accountWall(page: Page): Promise<"none" | "guest" | "login"> {
 }
 
 /** Labels of visible required controls that are still empty. Covers react-select comboboxes via their required dummy input. */
+/** Whether this is the final page of the application. Taleo is never final before its last "Page N of N". */
+export async function flowPosition(page: Page, source: string): Promise<{ issue: string | null }> {
+  const text = (await Promise.all(page.frames().map((f) => f.locator("body").innerText().catch(() => "")))).join("\n");
+  const steps = [...text.matchAll(/\b(?:page|step)\s+(\d+)\s+of\s+(\d+)\b/gi)].map((m) => [Number(m[1]), Number(m[2])] as const).filter(([a, b]) => b > 1 && a >= 1 && a <= b);
+  const behind = steps.find(([a, b]) => a < b);
+  if (source === "taleo" && (behind || !steps.length)) {
+    return { issue: behind ? `Taleo steps ${behind[0] + 1}-${behind[1]} (Needs you: Applykar fills step ${behind[0]} only)` : "Taleo later steps (Needs you: Applykar cannot confirm this is the final step)" };
+  }
+  const next = page.locator("button:visible, input[type='submit']:visible, input[type='button']:visible, a[role='button']:visible, [role='button']:visible").filter({ hasText: /^\s*(next|continue|next step|save (and|&) continue|continue to (next|step).*|proceed)\s*(›|»|→|>)?\s*$/i });
+  const nextValue = page.locator("input[type='submit']:visible, input[type='button']:visible").and(page.locator("[value='Next' i], [value='Continue' i], [value='Save and Continue' i]"));
+  const hasNext = (await next.count().catch(() => 0)) + (await nextValue.count().catch(() => 0)) > 0;
+  const submit = await findSubmitButton(page).catch(() => null);
+  if (hasNext && !(submit && SUBMIT_TEXT.test(((await submit.innerText().catch(() => "")) || (await submit.inputValue().catch(() => "")) || "").replace(/\s+/g, " ").trim()))) {
+    return { issue: "More pages after this one (Needs you: Applykar filled this page only; the form shows Next/Continue, not Submit)" };
+  }
+  if (behind) return { issue: `Steps ${behind[0] + 1}-${behind[1]} not filled (Needs you: Applykar filled step ${behind[0]} of ${behind[1]})` };
+  if (!submit) return { issue: "No Submit button on this page (Needs you: Applykar cannot confirm this is the final page)" };
+  return { issue: null };
+}
+
 export async function emptyRequiredFields(page: Page): Promise<string[]> {
   return page.evaluate(requiredInPage);
 }
@@ -585,13 +605,11 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     plan.missing.push(label);
   }
   if (emptyRequired.length && plan.ready) plan.ready = false;
-  // Taleo v2 shows one step of several; Applykar fills the step it sees and does not walk the rest, so never call it ready.
-  if (request.source === "taleo") {
-    const step = /page (\d+) of (\d+)/i.exec(await pageText(page).catch(() => ""));
-    if (step && Number(step[1]) < Number(step[2])) {
-      plan.missing.push(`Taleo steps ${Number(step[1]) + 1}-${step[2]} (Needs you: Applykar fills step ${step[1]} only)`);
-      plan.ready = false;
-    }
+  // Final-page check: ready only on the last page of the flow (a Submit is visible and no Next/Continue).
+  const flow = await flowPosition(page, request.source);
+  if (flow.issue) {
+    plan.missing.push(flow.issue);
+    plan.ready = false;
   }
   if (!plan.ready || !request.submit) {
     await shoot();
