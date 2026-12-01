@@ -237,8 +237,12 @@ async function fillControl(page: Page, id: string, value: string, label?: string
   if (!sameValue(await control.inputValue().catch(() => ""), value)) {
     dbg(`value mismatch "${current}"`);
     await control.fill("").catch(() => undefined);
-    await control.click({ timeout: 2_000 }).catch(() => undefined);
-    await control.pressSequentially(value, { delay: 0, timeout: 4_000 }).catch(() => undefined);
+    // Type only if this control really has focus. On hidden duplicates (Taleo keeps a second #firstName etc.) focus
+    // silently fails and keystrokes would land in whatever field is focused, e.g. "email" + name + phone digits.
+    const clicked = await control.click({ timeout: 2_000 }).then(() => true).catch(() => false);
+    const focused = clicked && (await control.evaluate((el: Element) => el === document.activeElement).catch(() => false));
+    if (focused) await control.pressSequentially(value, { delay: 0, timeout: 4_000 }).catch(() => undefined);
+    else dbg("not focusable; skipped typing");
   }
 }
 
