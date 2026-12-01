@@ -1,3 +1,4 @@
+import { rateLimit } from "@/lib/rate-limit";
 import { apiProfile, unauthorized } from "@/lib/api-auth";
 import { OWNER_NAME } from "@/lib/profile/defaults";
 import { clearHistory, history, respond } from "@/lib/ai/assistant";
@@ -12,6 +13,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const limited = await rateLimit(request, "aiChat");
+  if (limited) return limited;
   const owner = await apiProfile();
   if (!owner) return unauthorized();
   const body = (await request.json().catch(() => ({}))) as { message?: string; reset?: boolean };

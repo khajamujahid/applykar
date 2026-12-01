@@ -1,3 +1,4 @@
+import { rateLimit } from "@/lib/rate-limit";
 import { after } from "next/server";
 import { apiProfile, unauthorized } from "@/lib/api-auth";
 import { drainQueue, queueApply } from "@/lib/apply/pipeline";
@@ -8,6 +9,8 @@ export const maxDuration = 300;
 
 /** Queue one or more jobs instantly, then start applying in the background of this function. */
 export async function POST(request: Request) {
+  const limited = await rateLimit(request, "apply");
+  if (limited) return limited;
   const owner = await apiProfile();
   if (!owner) return unauthorized();
   const body = (await request.json().catch(() => ({}))) as { jobId?: string; jobIds?: string[] };

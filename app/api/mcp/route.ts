@@ -1,3 +1,4 @@
+import { rateLimit } from "@/lib/rate-limit";
 import { handleMcpRequest } from "@/lib/mcp/handler";
 
 export const runtime = "nodejs";
@@ -14,6 +15,11 @@ export function OPTIONS() {
 }
 
 async function handle(request: Request) {
+  const limited = await rateLimit(request, "mcp");
+  if (limited) {
+    for (const [key, value] of Object.entries(headers)) limited.headers.set(key, value);
+    return limited;
+  }
   const response = await handleMcpRequest(request);
   for (const [key, value] of Object.entries(headers)) response.headers.set(key, value);
   return response;
