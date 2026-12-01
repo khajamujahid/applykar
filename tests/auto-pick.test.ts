@@ -26,3 +26,14 @@ describe("background auto-apply picker", () => {
     expect(pickJobs([job("a")], { ...opts, limit: 0 })).toEqual([]);
   });
 });
+
+describe("auto-apply lane", () => {
+  it("keeps software/data/AI titles and drops sales, marketing, finance", async () => {
+    const { inLane } = await import("@/lib/apply/auto-pick");
+    for (const t of ["Senior Software Engineer", "Data Engineer", "Python Developer", "AI Engineer", "Staff, Data Scientist", "Full Stack Developer"]) expect(inLane(t)).toBe(true);
+    for (const t of ["Corporate Controller", "Content and Brand Marketing Manager", "Founding Account Executive", "Sales Engineer", "Financial Analyst"]) expect(inLane(t)).toBe(false);
+  });
+  it("pickJobs applies the lane when titles are given", () => {
+    expect(pickJobs([job("a", { title: "Corporate Controller" }), job("b", { title: "Backend Engineer" })], opts)).toEqual(["b"]);
+  });
+});

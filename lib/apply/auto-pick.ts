@@ -16,6 +16,13 @@ import { searchJobs } from "@/lib/services/jobs";
 import { getProfile } from "@/lib/services/profiles";
 import { getSettings, queueApply } from "@/lib/apply/pipeline";
 
+/** Roles in his lane (software / data / AI engineering). Titles outside it are never auto-applied. */
+const LANE = /\b(software|developer|engineer|engineering|full[- ]?stack|back[- ]?end|front[- ]?end|data|python|sql|machine learning|ml|ai|scientist|analyst|platform|cloud|devops|sre|etl)\b/i;
+const OUT_OF_LANE = /\b(sales|account (executive|manager)|marketing|controller|accountant|recruit(er|ing)|nurse|mechanical|electrical|civil|hardware|manufacturing|field service|technician|financial|finance|legal|counsel|hr\b|customer success|support specialist|product designer|copywriter)\b/i;
+export function inLane(title: string): boolean {
+  return LANE.test(title) && !OUT_OF_LANE.test(title);
+}
+
 export const AUTO_MIN_SCORE = Number(process.env.AUTO_MIN_SCORE || 55);
 
 /** Job types he takes: full-time always; contract when he prefers C2C (his profile does). */
@@ -25,7 +32,7 @@ export function allowedJobTypes(prefersC2c: boolean): JobType[] {
 
 /** Pure filter over ranked jobs (unit-tested): no existing application, allowed type, guards, score floor. */
 export function pickJobs(
-  ranked: Pick<ScoredJob, "id" | "score" | "jobType" | "w2Only" | "usScope" | "applicationStatus">[],
+  ranked: (Pick<ScoredJob, "id" | "score" | "jobType" | "w2Only" | "usScope" | "applicationStatus"> & { title?: string })[],
   opts: { types: JobType[]; skipW2Only: boolean; usaOnly: boolean; minScore: number; limit: number; supported: (id: string) => boolean },
 ): string[] {
   const out: string[] = [];
@@ -36,6 +43,7 @@ export function pickJobs(
     if (opts.skipW2Only && j.w2Only) continue;
     if (opts.usaOnly && j.usScope === "non_us") continue;
     if (j.score < opts.minScore) continue;
+    if (j.title !== undefined && !inLane(j.title)) continue;
     if (!opts.supported(j.id)) continue;
     out.push(j.id);
   }
@@ -65,17 +73,15 @@ export async function autoQueue(options: { dry?: boolean; force?: boolean; limit
   const room = Math.max(0, Math.min(options.limit ?? settings?.batchSize ?? 20, (settings?.dailyLimit ?? 50) - startedToday) - inFlight);
   if (!room) return { on: true, picked: [], reason: inFlight ? "Previous batch still running" : "Daily limit reached" };
   const types = allowedJobTypes(profile.prefersC2c);
-  const result = await searchJobs(profileId, {
-    tab: "recommended",
-    jobTypes: types,
-    postedWithinDays: settings?.sevenDaysOnly === false ? undefined : 7,
-    limit: 200,
-  });
+  const filters = { jobTypes: types, postedWithinDays: settings?.sevenDaysOnly === false ? undefined : 7, limit: 200 };
+  // Recommended (title-relevant, ranked). Outside a Next.js request (worker / plain Node) its data cache is missing,
+  // so fall back to Newest, which scores the same way without the cache; the lane check below keeps titles relevant.
+  const result = await searchJobs(profileId, { ...filters, tab: "recommended" }).catch(() => searchJobs(profileId, { ...filters, tab: "newest" }));
   const ids = result.jobs.map((j) => j.id);
   const rows = ids.length ? await getDb().select({ id: jobs.id, source: jobs.source, externalId: jobs.externalId, applyUrl: jobs.applyUrl, w2Only: jobs.w2Only, usScope: jobs.usScope }).from(jobs).where(inArray(jobs.id, ids)) : [];
   const supported = new Set(rows.filter((r) => applyTarget(r)).map((r) => r.id));
   const meta = new Map(rows.map((r) => [r.id, r]));
-  const ranked = result.jobs.map((j) => ({ ...j, w2Only: Boolean(meta.get(j.id)?.w2Only), usScope: (meta.get(j.id)?.usScope ?? "unknown") as ScoredJob["usScope"] }));
+  const ranked = [...result.jobs].sort((x, y) => y.score - x.score).map((j) => ({ ...j, w2Only: Boolean(meta.get(j.id)?.w2Only), usScope: (meta.get(j.id)?.usScope ?? "unknown") as ScoredJob["usScope"] }));
   const picks = pickJobs(ranked, { types, skipW2Only: profile.skipW2Only, usaOnly: profile.usaOnly, minScore: AUTO_MIN_SCORE, limit: room, supported: (id) => supported.has(id) });
   const byId = new Map(result.jobs.map((j) => [j.id, j]));
   if (!options.dry) for (const id of picks) await queueApply(profileId, id);
