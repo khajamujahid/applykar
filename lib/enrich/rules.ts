@@ -329,7 +329,7 @@ const CANADIAN_PROVINCE_ABBREV = "ON|QC|BC|AB|MB|SK|NS|NB|NL|PE|NT|YT|NU";
 
 function hasWorldwide(text: string): boolean {
   const value = fold(text);
-  return /\b(worldwide|world[- ]wide|anywhere in the world|almost anywhere|most countries|any country)\b/i.test(value)
+  return /\b(worldwide|world[- ]wide|anywhere in the world|almost anywhere|most countries|multiple countries|several countries|any country)\b/i.test(value)
     || /\bremote\b[^.|]{0,24}\bglobal\b/i.test(value);
 }
 
@@ -435,7 +435,7 @@ function hasNonUsSignal(text: string): boolean {
 }
 
 function hasSafeForeignIso(text: string): boolean {
-  const matches = text.match(/(?:,\s*|\s|\/|\|)([A-Za-z]{2})\b/g) ?? [];
+  const matches = text.match(/(?:,\s*|\s|\/|\||\()([A-Za-z]{2})\b/g) ?? [];
   return matches.some((raw) => SAFE_FOREIGN_ISO.has(raw.replace(/[^A-Za-z]/g, "").toLowerCase()));
 }
 

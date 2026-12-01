@@ -156,6 +156,11 @@ describe("F8 detectUsScope", () => {
   it("keeps mixed US+Canada eligible and tags clear US HN locations as us", () => {
     expect(detectUsScope({ location: "REMOTE (US, Canada)" })).toBe("us");
     expect(detectUsScope({ location: "REMOTE (US/Canada)" })).toBe("us");
+    expect(detectUsScope({ location: "REMOTE (US, UK)" })).toBe("us");
+    expect(detectUsScope({ location: "REMOTE (UK)" })).toBe("non_us");
+    expect(detectUsScope({ location: "Remote (EU time zone)" })).toBe("non_us");
+    expect(detectUsScope({ location: "REMOTE (multiple countries)" })).toBe("non_us");
+    expect(detectUsScope({ location: "Remote" })).toBe("unknown");
     expect(detectUsScope({ location: "US/Canada only" })).toBe("us");
     expect(detectUsScope({ location: "Remote (United States | Canada)" })).toBe("us");
     expect(detectUsScope({ location: "Fully Remote (US-only)" })).toBe("us");
