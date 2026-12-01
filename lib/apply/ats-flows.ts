@@ -198,7 +198,9 @@ function workdayValue(field: WorkdayField, request: ApplyRequest): string | null
         return value;
       }
       if (/hear about|referral|^source$/i.test(field.label)) return savedValue(answers, "referral_source");
-      if (/please check one of the boxes|self-identif/i.test(field.label)) return savedValue(answers, "eeo_disability");
+      // #43: the CC-305 checkboxes are ticked by fillWorkdaySelfId; re-"filling" them here toggled the box off again.
+      if (/please check one of the boxes/i.test(field.label)) return null;
+      if (/self-identif/i.test(field.label)) return savedValue(answers, "eeo_disability");
       // #11: "Government Civilian Start Date" and other past-employment dates are never today.
       if (!/birth|dob|of birth|government|civilian|military|federal|previous|prior|employment (start|end)|separation/i.test(field.label) && (/^(date|today'?s date|signature date|date signed)$/i.test(field.label) || /earliest date you can start|date you can start|available (start )?date|start date/i.test(field.label))) {
         const now = new Date();
@@ -317,6 +319,13 @@ async function fillWorkdayField(page: Page, field: WorkdayField, value: string):
   }
   const input = c.locator("input:not([type='hidden']):not([type='checkbox']):not([type='radio']), textarea").first();
   if ((await input.count()) === 0) return false;
+  // Segmented Workday dates (MM / DD / YYYY inputs) report the whole value as "current value is 12/1/2026".
+  const dateShown = async () => {
+    const m = /current value is (\d{1,2})\/(\d{1,2})\/(\d{4})/i.exec((await c.innerText().catch(() => "")) || "");
+    return m ? `${m[1]!.padStart(2, "0")}/${m[2]!.padStart(2, "0")}/${m[3]}` : "";
+  };
+  // #43: already showing this date (the CC-305 step fills it first): retyping into the month box broke the year (1900).
+  if (/^\d{2}\/\d{2}\/\d{4}$/.test(value) && (await dateShown()) === value) return true;
   await input.click({ force: true }).catch(() => undefined);
   await input.press("Control+A").catch(() => undefined);
   await input.press("Backspace").catch(() => undefined);
@@ -326,7 +335,7 @@ async function fillWorkdayField(page: Page, field: WorkdayField, value: string):
     await input.evaluate((el: HTMLInputElement) => el.blur()).catch(() => undefined);
     await page.waitForTimeout(300);
     const shown = ((await input.inputValue().catch(() => "")) || "").replace(/\D/g, "");
-    if (shown === value.replace(/\D/g, "")) return true;
+    if (shown === value.replace(/\D/g, "") || (await dateShown()) === value) return true;
     const calendar = c.locator("button[aria-label*='calendar' i], button[aria-label*='date' i], [data-automation-id*='datePicker'] button, button").last();
     if ((await calendar.count()) > 0) {
       await calendar.click({ force: true }).catch(() => undefined);
@@ -609,7 +618,10 @@ async function fillWorkdaySelfId(page: Page, request: ApplyRequest) {
   const want = !saved ? null : /^yes/.test(saved) ? /^\s*yes/i : /^no\b/.test(saved) ? /^\s*no\b/i : /not want to answer|wish to answer|prefer not|decline/i.test(saved) ? /not want to answer|wish to answer|prefer not|decline/i : null;
   if (want) {
     const boxes = page.locator("input[type='checkbox']");
+    // The boxes render after the long CC-305 text; counting too early found none (#43 flaky).
+    await boxes.first().waitFor({ state: "attached", timeout: 8_000 }).catch(() => undefined);
     const count = await boxes.count().catch(() => 0);
+    if (process.env.APPLY_DEBUG) console.log("selfid boxes", count, saved);
     for (let i = 0; i < count; i++) {
       const box = boxes.nth(i);
       // The box's own label: label[for], else the nearest wrapper that holds only this checkbox.
@@ -625,8 +637,21 @@ async function fillWorkdaySelfId(page: Page, request: ApplyRequest) {
         }
         return best;
       }).catch(() => "")).trim();
+      if (process.env.APPLY_DEBUG) console.log("selfid box", i, JSON.stringify(label.slice(0, 60)));
       if (want.test(label)) {
-        if (!(await box.isChecked().catch(() => false))) await box.check({ force: true }).catch(() => box.click({ force: true }).catch(() => undefined));
+        // Workday's React checkbox can ignore a forced check(); fall back to clicking it, then its label, and verify.
+        const attempts = [
+          () => box.check({ force: true, timeout: 3_000 }),
+          () => box.click({ force: true, timeout: 3_000 }),
+          () => box.evaluate((el) => { const id = el.getAttribute("id"); (document.querySelector(`label[for="${CSS.escape(id || "")}"]`) as HTMLElement | null)?.click(); }),
+          () => box.evaluate((el) => (el.parentElement as HTMLElement | null)?.click()),
+        ];
+        for (const attempt of attempts) {
+          if (await box.isChecked().catch(() => false)) break;
+          await attempt().catch(() => undefined);
+          await page.waitForTimeout(300);
+        }
+        if (process.env.APPLY_DEBUG) console.log("selfid checked", await box.isChecked().catch(() => "err"));
         break;
       }
     }
