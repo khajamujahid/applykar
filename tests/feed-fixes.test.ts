@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyUrlKey, dedupeKey, markDuplicates } from "@/lib/dedupe";
 import { detectUsScope, detectWorkplace, parseSalary } from "@/lib/enrich/rules";
+import { collapseEworByRole, isEworListing } from "@/lib/feed/ewor";
 import { isTitleRelevant, keepUsJob, titleRelevantPredicate } from "@/lib/feed/relevance";
 import { hardFilterWhere } from "@/lib/feed/hard-filters";
 import { FEED_PAGE_SIZE, FEED_SCORE_WINDOW, feedFetchLimit, feedPageSize, nextFeedLimit, shouldShowMore, visibleFeedTotal } from "@/lib/feed/pagination";
@@ -113,6 +114,32 @@ describe("F8 detectUsScope", () => {
     expect(detectUsScope({ location: "Remote, Bogota" })).toBe("non_us");
     expect(detectUsScope({ location: "Argentina, Australia, Brazil, Canada, Germany, India, United Kingdom, United States" })).toBe("non_us");
     expect(detectUsScope({ location: "United States", country: "US" })).toBe("us");
+    expect(detectUsScope({ location: "Washington, DC" })).toBe("us");
+  });
+
+  it("checks country and Canadian province names before USPS abbreviations like DC", () => {
+    expect(detectUsScope({ location: "Bogota D.C. / DC / Colombia" })).toBe("non_us");
+    expect(detectUsScope({ location: "Bogotá, Colombia" })).toBe("non_us");
+    expect(detectUsScope({ location: "Montréal, QC" })).toBe("non_us");
+    expect(detectUsScope({ location: "Montreal, QC" })).toBe("non_us");
+    expect(detectUsScope({ location: "Toronto, ON" })).toBe("non_us");
+    expect(detectUsScope({ location: "Vancouver, BC" })).toBe("non_us");
+    expect(detectUsScope({ location: "Calgary, AB" })).toBe("non_us");
+    expect(detectUsScope({ location: "Athens, Greece / REMOTE" })).toBe("non_us");
+    expect(detectUsScope({ location: "REMOTE (Brazil)" })).toBe("non_us");
+    expect(detectUsScope({ location: "REMOTE worldwide" })).toBe("non_us");
+    expect(detectUsScope({ location: "100% Remote (Global)" })).toBe("non_us");
+    expect(detectUsScope({ location: "REMOTE (most countries)" })).toBe("non_us");
+    expect(detectUsScope({ location: "REMOTE, ALMOST ANYWHERE" })).toBe("non_us");
+    expect(detectUsScope({ location: "REMOTE (Canada)" })).toBe("non_us");
+    expect(detectUsScope({ location: "Europe" })).toBe("non_us");
+    expect(detectUsScope({ location: "REMOTE worldwide", country: "US" })).toBe("non_us");
+    expect(detectUsScope({ location: "REMOTE", country: "US", description: "We're hiring in Greece, remote." })).toBe("non_us");
+    expect(detectUsScope({ location: "US Remote" })).toBe("us");
+    expect(detectUsScope({ location: "US-Based / Remote" })).toBe("us");
+    expect(detectUsScope({ location: "HYBRID (NC) / REMOTE" })).toBe("us");
+    expect(detectUsScope({ location: "Fully Remote (US-only)", description: "We also have contractors in Canada and Europe." })).toBe("us");
+    expect(detectUsScope({ location: "Birmingham | CO-Bogot&aacute;, AL" })).toBe("non_us");
   });
 });
 
@@ -130,6 +157,11 @@ describe("F12 workplace and keepUs", () => {
     expect(keepUsJob({ usScope: "unknown", workplace: "remote", locationRaw: null, title: "Senior Data Engineer - Canada only" })).toBe(false);
     expect(keepUsJob({ usScope: "unknown", workplace: "remote", locationRaw: "Bogota", title: "Sr. Data Scientist" })).toBe(false);
     expect(keepUsJob({ usScope: "us", workplace: "remote", locationRaw: "Argentina, Australia, Brazil, Canada, Germany, India, United Kingdom, United States", title: "Rockstar Fullstack Developer" })).toBe(false);
+    expect(keepUsJob({ usScope: "unknown", workplace: "remote", locationRaw: "Montréal, QC", title: "Senior Software Engineer" })).toBe(false);
+    expect(keepUsJob({ usScope: "unknown", workplace: "remote", locationRaw: "Montreal, QC", title: "Senior Software Engineer", descriptionText: "Alveole" })).toBe(false);
+    expect(keepUsJob({ usScope: "us", workplace: "remote", locationRaw: "Athens, Greece / REMOTE", title: "Engineer" })).toBe(false);
+    expect(keepUsJob({ usScope: "us", workplace: "remote", locationRaw: "REMOTE (Brazil)", title: "Engineer" })).toBe(false);
+    expect(keepUsJob({ usScope: "us", workplace: "remote", locationRaw: "REMOTE worldwide", title: "Engineer" })).toBe(false);
   });
 });
 
@@ -531,6 +563,15 @@ describe("public source parsers", () => {
     expect(kept.map((job) => job.companyName)).toEqual(["Acme"]);
   });
 
+  it("does not force HN jobs to country=US", () => {
+    const [us] = parseHnComments(
+      [{ objectID: "99", parent_id: "50338728", created_at: "2026-11-03T00:00:00Z", comment_text: "Acme | Senior Python Engineer | REMOTE (US & US Citizen)<br/>Hiring. https://example.com/a" }],
+      "50338728",
+    );
+    expect(us?.country).toBeNull();
+    expect(us?.locationRaw).toMatch(/REMOTE/i);
+  });
+
   it("drops HN comments that are only an UPDATE / no longer taking applications notice", () => {
     expect(
       parseHnComments(
@@ -567,5 +608,22 @@ describe("public source parsers", () => {
     expect(sql).toContain("investment banking");
     expect(sql).toContain("sourcer");
     expect(sql).not.toContain("description");
+  });
+});
+
+describe("EWOR city-variant collapse", () => {
+  it("keeps one row per title and company and recognizes EWOR boards", () => {
+    expect(isEworListing("EWOR GmbH", "https://ewor.com/o/ai-co-founder-ann-arbor")).toBe(true);
+    expect(isEworListing("Acme", "https://job-boards.eu.greenhouse.io/ewor/jobs/1")).toBe(true);
+    expect(isEworListing("Acme", "https://boards.greenhouse.io/acme/jobs/1")).toBe(false);
+    const collapsed = collapseEworByRole([
+      { companyName: "EWOR GmbH", title: "AI Co-Founder / CEO (100 % remote)", applyUrl: "https://ewor.com/o/ann-arbor", descriptionText: "short" },
+      { companyName: "EWOR GmbH", title: "AI Co-Founder / CEO (100 % remote)", applyUrl: "https://ewor.com/o/columbus", descriptionText: "a longer description" },
+      { companyName: "EWOR GmbH", title: "CTO (100 % remote)", applyUrl: "https://ewor.com/o/cto-nyc", descriptionText: "cto" },
+      { companyName: "Other Co", title: "AI Co-Founder / CEO (100 % remote)", applyUrl: "https://example.com/1", descriptionText: "other" },
+    ]);
+    expect(collapsed).toHaveLength(3);
+    expect(collapsed.filter((job) => job.companyName === "EWOR GmbH")).toHaveLength(2);
+    expect(collapsed.find((job) => job.title.startsWith("AI Co-Founder"))?.descriptionText).toBe("a longer description");
   });
 });

@@ -7,6 +7,7 @@ import { companies, ingestRuns, jobs } from "@/lib/db/schema";
 import { applyUrlKey, dedupeKey, markDuplicates } from "@/lib/dedupe";
 import { enrichJob } from "@/lib/enrich/rules";
 import { invalidateFeedRank } from "@/lib/feed/rank-cache";
+import { EWOR_COLLAPSE_SQL, collapseEworByRole, isEworListing } from "@/lib/feed/ewor";
 import { isTitleRelevant, keepUsJob, withinRetainDays } from "@/lib/feed/relevance";
 import { maybeLlmEnrich } from "@/lib/enrich/llm";
 import { getAiProvider } from "@/lib/ai/provider";
@@ -73,8 +74,12 @@ export async function ensureCompanies(): Promise<number> {
 async function upsertNormalized(company: CompanyRow, slugPrefix: string, normalized: NormalizedJob[]): Promise<{ added: number; updated: number; staled: number }> {
   const db = getDb();
   const provider = getAiProvider();
+  const incoming =
+    isEworListing(company.name) || normalized.some((job) => isEworListing(job.companyName, job.applyUrl))
+      ? collapseEworByRole(normalized)
+      : normalized;
   const prepared = [];
-  for (const job of normalized) {
+  for (const job of incoming) {
     const rules = enrichJob({
       title: job.title,
       descriptionText: job.descriptionText,
@@ -230,6 +235,10 @@ async function upsertNormalized(company: CompanyRow, slugPrefix: string, normali
     for (const [id, duplicateOf] of mapping) {
       await db.update(jobs).set({ duplicateOf }).where(eq(jobs.id, id));
     }
+  }
+
+  if (isEworListing(company.name) || incoming.some((job) => isEworListing(job.companyName, job.applyUrl))) {
+    await db.execute(sql.raw(EWOR_COLLAPSE_SQL));
   }
 
   return { added, updated, staled: staleRows.length };

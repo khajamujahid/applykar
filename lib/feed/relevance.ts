@@ -46,6 +46,7 @@ export function keepUsJob(input: {
   });
   if (inferred === "non_us") return false;
   if (input.usScope === "us") return true;
+  // Remote + unknown is kept only when the text does not name a non-US place (Alveole Montréal, QC).
   if (input.workplace === "remote") return true;
   if (input.locationRaw?.trim() || input.city?.trim()) return false;
   const blob = `${input.title ?? ""} ${input.descriptionText ?? ""}`;

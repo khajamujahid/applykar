@@ -16,6 +16,7 @@ import { enabledOptionalAdapters, getBoardAdapter } from "../lib/sources/registr
 import { NotFoundError } from "../lib/sources/http";
 import { enrichJob } from "../lib/enrich/rules";
 import { dedupeKey } from "../lib/dedupe";
+import { EWOR_COLLAPSE_SQL, collapseEworByRole, isEworListing } from "../lib/feed/ewor";
 import { isTitleRelevant, keepUsJob, titleRelevantPredicate } from "../lib/feed/relevance";
 import { employerSlug } from "../lib/sources/optional";
 import { sha256 } from "../lib/secret";
@@ -93,7 +94,11 @@ function keepUs(job: NormalizedJob, scope: string, workplace: string): boolean {
 async function upsert(company: Company, normalized: NormalizedJob[]): Promise<{ added: number; us: number }> {
   const rows = [];
   const seen = new Set<string>();
-  for (const job of normalized) {
+  const incoming =
+    isEworListing(company.name) || normalized.some((job) => isEworListing(job.companyName, job.applyUrl))
+      ? collapseEworByRole(normalized)
+      : normalized;
+  for (const job of incoming) {
     if (linkedBoards.size < 50_000)
       for (const ref of extractBoards(`${job.applyUrl ?? ""} ${job.descriptionText.slice(0, 50_000)}`))
         if (ref.source !== company.source || ref.slug.toLowerCase() !== company.slug.toLowerCase()) linkedBoards.set(`${ref.source}\t${ref.slug.toLowerCase()}`, ref);
@@ -184,6 +189,9 @@ async function upsert(company: Company, normalized: NormalizedJob[]): Promise<{ 
     `UPDATE jobs SET stale_at = now() WHERE company_id = $1 AND stale_at IS NULL AND NOT (external_id = ANY($2::text[]))`,
     [company.id, [...seen]],
   );
+  if (isEworListing(company.name) || incoming.some((job) => isEworListing(job.companyName, job.applyUrl))) {
+    await pool.query(EWOR_COLLAPSE_SQL);
+  }
   await pool.query(
     `UPDATE companies SET last_synced_at = now(), last_error = NULL, fail_count = 0, open_jobs = $2, us_jobs = $3 WHERE id = $1`,
     [company.id, normalized.length, rows.length],
@@ -349,18 +357,7 @@ async function maintain(force = false) {
     WHERE r.id = j.id AND r.keep <> j.id AND j.duplicate_of IS NULL`);
   await reenableTransientBoards();
   // EWOR: one row per role, ignoring the city-variant spam.
-  await pool.query(`WITH ranked AS (
-      SELECT id, first_value(id) OVER (
-        PARTITION BY lower(company_name), lower(title)
-        ORDER BY length(description_text) DESC, first_seen_at
-      ) AS keep
-      FROM jobs
-      WHERE stale_at IS NULL
-        AND (company_name ILIKE 'ewor%' OR apply_url ILIKE '%ewor.com%' OR apply_url ILIKE '%greenhouse.io/ewor%')
-    )
-    UPDATE jobs j SET duplicate_of = NULLIF(r.keep, j.id)
-    FROM ranked r
-    WHERE r.id = j.id AND j.duplicate_of IS DISTINCT FROM NULLIF(r.keep, j.id)`);
+  await pool.query(EWOR_COLLAPSE_SQL);
   // F11: stale jobs on boards that were recrawled but the posting was not seen for 7+ days.
   await pool.query(`UPDATE jobs j SET stale_at = now()
     FROM companies c

@@ -28,7 +28,7 @@ const US_STATE_NAMES =
   "alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|new york|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|washington|west virginia|wisconsin|wyoming|district of columbia";
 
 const NON_US_PLACES =
-  "united kingdom|england|scotland|wales|london|germany|deutschland|france|paris|india|bangalore|canada|toronto|vancouver|australia|sydney|singapore|japan|tokyo|netherlands|amsterdam|ireland|dublin|brazil|mexico|spain|madrid|italy|sweden|stockholm|norway|denmark|finland|poland|portugal|israel|china|beijing|korea|seoul|taiwan|switzerland|geneva|zurich|europe|european union|uae|dubai|emea|apac|latam|latin america|berlin|munich|amsterdam|bengaluru|hyderabad|pune|czechia|czech republic|czech|malaysia|romania|pakistan|ukraine|hungary|austria|belgium|greece|turkey|thailand|vietnam|philippines|indonesia|argentina|chile|colombia|peru|nigeria|kenya|south africa|egypt|saudi arabia|hong kong|new zealand|united arab emirates|bucharest|prague|kuala lumpur|islamabad|lahore|karachi|warsaw|krakow|lisbon|barcelona|frankfurt|hamburg|stuttgart|leusden|utrecht|tel aviv|montreal|ottawa|melbourne|brisbane|auckland|mexico city|sao paulo|cork|munich|bogota|bogotá|medellin|cali";
+  "united kingdom|england|scotland|wales|london|germany|deutschland|france|paris|india|bangalore|canada|toronto|vancouver|australia|sydney|singapore|japan|tokyo|netherlands|amsterdam|ireland|dublin|brazil|mexico|spain|madrid|italy|sweden|stockholm|norway|denmark|finland|poland|portugal|israel|china|beijing|korea|seoul|taiwan|switzerland|geneva|zurich|europe|european union|uae|dubai|emea|apac|latam|latin america|berlin|munich|amsterdam|bengaluru|hyderabad|pune|czechia|czech republic|czech|malaysia|romania|pakistan|ukraine|hungary|austria|belgium|greece|turkey|thailand|vietnam|philippines|indonesia|argentina|chile|colombia|peru|nigeria|kenya|south africa|egypt|saudi arabia|hong kong|new zealand|united arab emirates|bucharest|prague|kuala lumpur|islamabad|lahore|karachi|warsaw|krakow|lisbon|barcelona|frankfurt|hamburg|stuttgart|leusden|utrecht|tel aviv|montreal|ottawa|melbourne|brisbane|auckland|mexico city|sao paulo|cork|munich|bogota|bogotá|medellin|cali|worldwide|world[- ]wide";
 
 const ISO_NON_US = new Set([
   "gb",
@@ -283,16 +283,72 @@ const SAFE_FOREIGN_ISO = new Set([
   "ee",
 ]);
 
+
+const HTML_ENTITIES: Record<string, string> = {
+  aacute: "a",
+  eacute: "e",
+  iacute: "i",
+  oacute: "o",
+  uacute: "u",
+  agrave: "a",
+  egrave: "e",
+  igrave: "i",
+  ograve: "o",
+  ugrave: "u",
+  acirc: "a",
+  ecirc: "e",
+  icirc: "i",
+  ocirc: "o",
+  ucirc: "u",
+  auml: "a",
+  euml: "e",
+  iuml: "i",
+  ouml: "o",
+  uuml: "u",
+  ntilde: "n",
+  ccedil: "c",
+  nbsp: " ",
+};
+
+function decodeEntities(text: string): string {
+  return text
+    .replace(/&([a-z]+);/gi, (match, name: string) => HTML_ENTITIES[name.toLowerCase()] ?? match)
+    .replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n: string) => String.fromCharCode(parseInt(n, 16)));
+}
+
+/** Strip combining marks so Montréal / Bogotá match unaccented place lists. */
+function fold(text: string): string {
+  return decodeEntities(text).normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
+const CANADIAN_PROVINCE_NAMES =
+  "ontario|quebec|alberta|manitoba|saskatchewan|nova scotia|new brunswick|newfoundland|prince edward|northwest territories|yukon|nunavut|british columbia";
+
+const CANADIAN_PROVINCE_ABBREV = "ON|QC|BC|AB|MB|SK|NS|NB|NL|PE|NT|YT|NU";
+
+function hasWorldwide(text: string): boolean {
+  const value = fold(text);
+  return /\b(worldwide|world[- ]wide|anywhere in the world|almost anywhere|most countries|any country)\b/i.test(value)
+    || /\bremote\b[^.|]{0,24}\bglobal\b/i.test(value);
+}
+
+function hasCanadianProvince(text: string): boolean {
+  const value = fold(text);
+  if (new RegExp(`\\b(${CANADIAN_PROVINCE_NAMES})\\b`, "i").test(value)) return true;
+  return new RegExp(`(?:^|,\\s*|\\s|\\/|\\|)\\s*(${CANADIAN_PROVINCE_ABBREV})\\b`, "i").test(value);
+}
+
 function hasExplicitUsCountry(text: string): boolean {
   return /\b(united states(?: of america)?|u\.s\.a\.|u\.s\.|usa)\b/i.test(text);
 }
 
 function hasUsStateName(text: string): boolean {
-  return new RegExp(`\\b(${US_STATE_NAMES})\\b`, "i").test(text);
+  return new RegExp(`\\b(${US_STATE_NAMES})\\b`, "i").test(fold(text));
 }
 
 function hasNonUsSignal(text: string): boolean {
-  return new RegExp(`\\b(${NON_US_PLACES})\\b`, "i").test(text);
+  return new RegExp(`\\b(${NON_US_PLACES})\\b`, "i").test(fold(text)) || hasCanadianProvince(text) || hasWorldwide(text);
 }
 
 function hasSafeForeignIso(text: string): boolean {
@@ -301,27 +357,30 @@ function hasSafeForeignIso(text: string): boolean {
 }
 
 function hasSafeUsStateAbbrev(text: string): boolean {
-  return new RegExp(`(?:,\\s*|\\s)(${SAFE_US_STATE_ABBREV})\\b`).test(text);
+  return new RegExp(`(?:^|\\(|,\\s*|\\s|\\/|\\|)\\s*(${SAFE_US_STATE_ABBREV})\\b`).test(text);
 }
 
 function hasAmbiguousUsStateAbbrev(text: string): boolean {
-  return new RegExp(`(?:,\\s*|\\s)(${AMBIGUOUS_US_STATE_ABBREV})\\b`).test(text);
+  return new RegExp(`(?:^|\\(|,\\s*|\\s|\\/|\\|)\\s*(${AMBIGUOUS_US_STATE_ABBREV})\\b`).test(text);
 }
 
 function segmentUs(segment: string): "us" | "non_us" | "unknown" {
   const value = segment.trim();
   if (!value) return "unknown";
+  // Country / non-US place names (Colombia, Canada, Greece, worldwide, QC/ON/BC/AB, …)
+  // must win over USPS abbreviations like DC in "Bogota D.C. / DC / Colombia".
   const foreign = hasNonUsSignal(value) || hasSafeForeignIso(value);
+  if (foreign) return "non_us";
   if (
     hasExplicitUsCountry(value) ||
     hasUsStateName(value) ||
     hasSafeUsStateAbbrev(value) ||
     /\bremote\b[^.|]{0,24}\b(us|usa|united states)\b/i.test(value) ||
-    /(?:,\s*|\s|-)\bUS\b/.test(value)
+    /(?:^|,\s*|\s|-|\/|\()\s*\bUS\b/.test(value) ||
+    /\bUS[- ]based\b/i.test(value)
   ) {
     return "us";
   }
-  if (foreign) return "non_us";
   if (hasAmbiguousUsStateAbbrev(value)) return "us";
   return "unknown";
 }
@@ -329,7 +388,7 @@ function segmentUs(segment: string): "us" | "non_us" | "unknown" {
 /** True when a location is a worldwide country list (US mentioned among several other countries). */
 export function isWorldwideCountryList(text: string | null | undefined): boolean {
   if (!text?.trim()) return false;
-  const parts = text
+  const parts = decodeEntities(text)
     .split(/\s*[,|;]\s*/)
     .map((part) => part.trim())
     .filter((part) => part && !/^remote(?:\s+only)?$/i.test(part));
@@ -352,7 +411,9 @@ export function detectUsScope(input: {
   country?: string | null;
   description?: string | null;
 }): UsScope {
-  const place = [input.location, input.city, input.region].filter(Boolean).join(", ");
+  const rawPlace = decodeEntities([input.location, input.city, input.region].filter(Boolean).join(", "));
+  // Long HN comment bodies sometimes land in locationRaw; only the location-like prefix counts.
+  const place = rawPlace.length > 200 ? rawPlace.slice(0, 200) : rawPlace;
   if (isWorldwideCountryList(place)) return "non_us";
 
   const country = (input.country ?? "").trim().toLowerCase();
@@ -361,11 +422,8 @@ export function detectUsScope(input: {
   if (labels.includes("us")) return "us";
   if (labels.includes("non_us")) return "non_us";
   if (ISO_NON_US.has(country) || hasNonUsSignal(country)) return "non_us";
-  if (country === "us" || country === "usa" || country === "united states" || country === "united states of america") {
-    return "us";
-  }
 
-  const description = input.description ?? "";
+  const description = (input.description ?? "").slice(0, 400);
   if (
     /\b(must be (?:located|based) in the (?:us|usa|united states)|united states only|us only|remote within the united states)\b/i.test(
       description,
@@ -375,6 +433,9 @@ export function detectUsScope(input: {
   }
   if ((hasNonUsSignal(description) || hasSafeForeignIso(description)) && !hasExplicitUsCountry(description) && !hasUsStateName(description)) {
     return "non_us";
+  }
+  if (country === "us" || country === "usa" || country === "united states" || country === "united states of america") {
+    return "us";
   }
   return "unknown";
 }
