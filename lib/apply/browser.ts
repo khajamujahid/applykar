@@ -116,11 +116,67 @@ const requiredInPage = new Function(readFileSync(fileURLToPath(new URL("./requir
 
 export async function readQuestions(page: Page, _source: ApplySource): Promise<FormQuestion[]> {
   const questions = await page.evaluate(readInPage);
+  // Custom dropdowns (#54/#55): open each one to learn its options, so answers are matched like a <select>.
+  for (const q of questions) {
+    if (!q.id.startsWith('[data-applykar-q="c') || q.options.length) continue;
+    q.options = await customOptions(page, page.locator(q.id).first());
+  }
   return questions.map((question) =>
     question.kind === "choice" && question.options.length
       ? { ...question, label: unglueChoiceLabel(question.label, question.options) || question.label }
       : question,
   );
+}
+
+const PLACEHOLDER_RE = /^(select|select one|select an option|select\.\.\.|choose|choose one|choose an option|please select|search|--+)$/i;
+
+/** Open a custom dropdown, read its option texts, and close it again. */
+async function customOptions(page: Page, control: ReturnType<Page["locator"]>): Promise<string[]> {
+  await control.scrollIntoViewIfNeeded({ timeout: 2_000 }).catch(() => undefined);
+  await control.click({ timeout: 3_000 }).catch(() => undefined);
+  const listId = await control.evaluate((node: Element) => node.getAttribute("aria-controls") || node.getAttribute("aria-owns") || "").catch(() => "");
+  const items = page.locator(listId ? `[id="${listId}"] [role='option']` : "[role='option']:visible");
+  await items.first().waitFor({ timeout: 2_500 }).catch(() => undefined);
+  const texts = (await items.allInnerTexts().catch(() => [] as string[])).map((t) => t.replace(/\s+/g, " ").trim()).filter((t) => t && !PLACEHOLDER_RE.test(t));
+  await page.keyboard.press("Escape").catch(() => undefined);
+  return texts.slice(0, 200);
+}
+
+async function isDropdown(page: Page, id: string): Promise<boolean> {
+  if (GENERATED_ID.test(id)) return false;
+  return controlLocator(page, id)
+    .evaluate((node: Element) => node.tagName !== "SELECT" && (node.getAttribute("role") === "combobox" || node.getAttribute("aria-haspopup") === "listbox"), undefined, { timeout: 1_000 })
+    .catch(() => false);
+}
+
+function sameChoice(shown: string, value: string): boolean {
+  const low = (x: string) => x.toLowerCase().replace(/\s+/g, " ").trim();
+  // Any decline wording counts as the same answer ("Prefer not to say" vs "Choose not to disclose").
+  const DECLINE = /prefer not|decline|not (to )?(disclose|answer|say|specify)|don'?t wish|do not wish|choose not|rather not/i;
+  if (shown && DECLINE.test(shown) && DECLINE.test(value)) return true;
+  const head = low(value.split(",")[0] ?? "");
+  // Location pickers rewrite "Austin, Texas, United States" as "Austin, TX": the city is enough.
+  return Boolean(shown) && (low(shown) === low(value) || (low(value).length >= 3 && low(shown).includes(low(value))) || (value.includes(",") && head.length >= 3 && low(shown).includes(head)));
+}
+
+/** The value a custom dropdown shows ("" while it still shows a placeholder such as "Select"). */
+async function shownChoice(control: ReturnType<Page["locator"]>): Promise<string> {
+  const text = await control
+    .evaluate((node: Element) => {
+      const el = node as HTMLInputElement;
+      if (el.tagName === "INPUT") {
+        let n: Element | null = el.parentElement;
+        for (let i = 0; n && i < 5; i += 1, n = n.parentElement) {
+          const v = n.querySelector("[class*='single-value' i], [class*='singleValue' i], [class*='selected-value' i], [data-testid*='selected' i]");
+          if (v && (v.textContent || "").trim()) return v.textContent || "";
+        }
+        return el.value || "";
+      }
+      return (el as HTMLElement).innerText || el.getAttribute("aria-label") || "";
+    })
+    .catch(() => "");
+  const t = text.replace(/\s+/g, " ").trim();
+  return PLACEHOLDER_RE.test(t) ? "" : t;
 }
 
 function cssEscape(value: string): string {
@@ -197,8 +253,11 @@ async function fillControl(page: Page, id: string, value: string, label?: string
     else await page.keyboard.press("Escape").catch(() => undefined);
     return;
   }
-  const combo = await control.evaluate((node: Element) => node.getAttribute("role") === "combobox" || node.hasAttribute("aria-autocomplete")).catch(() => false);
+  const combo = await control.evaluate((node: Element) => node.getAttribute("role") === "combobox" || node.hasAttribute("aria-autocomplete") || node.getAttribute("aria-haspopup") === "listbox").catch(() => false);
   if (combo) {
+    const isInput = tag === "input";
+    // Already showing the answer: leave it.
+    if (sameChoice(await shownChoice(control), value)) return;
     // React-select style pickers: open, then choose the matching option from the list.
     await control.click({ timeout: 3_000 }).catch(() => undefined);
     // Only this picker's open list (pages keep other hidden lists, e.g. phone country codes, in the DOM).
@@ -213,6 +272,11 @@ async function fillControl(page: Page, id: string, value: string, label?: string
       await options.nth(texts.indexOf(pick)).click({ timeout: 3_000 }).catch(() => undefined);
       return;
     }
+    if (!isInput) {
+      // Custom div/button dropdown with no matching option: close it, never pick something else.
+      await page.keyboard.press("Escape").catch(() => undefined);
+      return;
+    }
     await control.fill(value).catch(() => undefined);
     const typed = page.locator(optionSel).first();
     let listed = await typed.waitFor({ timeout: 2_500 }).then(() => true).catch(() => false);
@@ -224,7 +288,12 @@ async function fillControl(page: Page, id: string, value: string, label?: string
     if (listed) {
       const after = (await page.locator(optionSel).allInnerTexts().catch(() => [] as string[])).map((t) => t.replace(/\s+/g, " ").trim());
       const best = matchOption(value, after);
-      await page.locator(optionSel).nth(best && after.includes(best) ? after.indexOf(best) : 0).click({ timeout: 3_000 }).catch(() => undefined);
+      // #56: only a real match. Rippling's pronoun search kept its full list and the first item ("She/her/hers") got picked.
+      if (best && after.includes(best)) await page.locator(optionSel).nth(after.indexOf(best!)).click({ timeout: 3_000 }).catch(() => undefined);
+      else {
+        await page.keyboard.press("Escape").catch(() => undefined);
+        await control.fill("").catch(() => undefined);
+      }
     } else await control.press("Enter").catch(() => undefined);
     return;
   }
@@ -496,6 +565,20 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   const ordered = [...plan.answers.filter((a) => isCountry(a.label)), ...plan.answers.filter((a) => !isCountry(a.label))];
   for (const answer of ordered) {
     mark(`answer ${answer.kind} ${answer.label.slice(0, 30)}`);
+    if (answer.kind === "choice" && answer.id.startsWith('[data-applykar-q="r')) {
+      // ARIA radio group without native inputs (Rippling "Strong No / No / Yes / Strong Yes").
+      const radios = page.locator(`${answer.id} [role='radio']`);
+      const n = await radios.count().catch(() => 0);
+      for (let i = 0; i < n; i += 1) {
+        const r = radios.nth(i);
+        const t = ((await r.getAttribute("aria-label").catch(() => null)) || (await r.innerText().catch(() => "")) || "").replace(/\s+/g, " ").trim();
+        if (t.toLowerCase() !== answer.value.toLowerCase()) continue;
+        await r.click({ timeout: 5_000 }).catch(() => r.click({ force: true, timeout: 3_000 }).catch(() => undefined));
+        break;
+      }
+      await snap();
+      continue;
+    }
     if (answer.kind === "choice") {
       const inputs = page.locator(answer.id);
       const count = await inputs.count();
@@ -542,6 +625,12 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   await page.waitForTimeout(400).catch(() => undefined);
   for (const answer of plan.answers) {
     if (answer.kind === "choice") continue;
+    // #56: a dropdown must show the planned answer; a different value (e.g. "She/her/hers") is not ours.
+    if (await isDropdown(page, answer.id)) {
+      const shown = await shownChoice(controlLocator(page, answer.id));
+      if (shown && !sameChoice(shown, answer.value)) mismatched.push(`${answer.label} (site shows "${shown.slice(0, 30)}", not "${answer.value.slice(0, 30)}")`);
+      continue;
+    }
     const control = GENERATED_ID.test(answer.id) ? page.getByLabel(answer.label.replace(/\s*\*$/, ""), { exact: false }).first() : controlLocator(page, answer.id);
     const tag = await control.evaluate((node: Element) => node.tagName.toLowerCase(), undefined, { timeout: 1_500 }).catch(() => "");
     if (!tag || tag === "select") continue;
@@ -563,7 +652,12 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   // Count only what the page really shows: hidden or unfillable text fields are not "filled".
   const filled: { question: string; answer: string }[] = [];
   for (const answer of plan.answers) {
-    if (answer.kind !== "choice") {
+    if (answer.kind === "choice" && answer.id.startsWith('[data-applykar-q="r')) {
+      if ((await page.locator(`${answer.id} [role='radio'][aria-checked='true']`).count().catch(() => 0)) === 0) continue;
+    } else if (answer.kind !== "choice" && (await isDropdown(page, answer.id))) {
+      // Only what the dropdown really shows (#56: the log said "Prefer not to say" while the site showed another value).
+      if (!sameChoice(await shownChoice(controlLocator(page, answer.id)), answer.value)) continue;
+    } else if (answer.kind !== "choice") {
       const control = GENERATED_ID.test(answer.id) ? page.getByLabel(answer.label.replace(/\s*\*$/, ""), { exact: false }).first() : controlLocator(page, answer.id);
       const visibleTwin = page.locator(`:is(input, textarea)#${cssEscape(answer.id.replace(/^#/, ""))}`).filter({ visible: true }).first();
       const shown = await (await visibleTwin.count().catch(() => 0) ? visibleTwin : control).inputValue({ timeout: 1_000 }).catch(() => null);
