@@ -463,6 +463,10 @@ export async function emptyRequiredFields(page: Page): Promise<string[]> {
 
 export async function applyOnPage(page: Page, request: ApplyRequest, options?: { skipNavigation?: boolean }): Promise<ApplyResult> {
   assertApplyHost(request.url, request.source);
+  if (request.source === "amazon" && !options?.skipNavigation) {
+    const { applyAmazon } = await import("@/lib/apply/amazon-flow");
+    return applyAmazon(page, request);
+  }
   if (request.source === "workday" || request.source === "icims") {
     const flows = await import("@/lib/apply/ats-flows");
     return request.source === "workday" ? flows.applyWorkday(page, request) : flows.applyIcims(page, request);

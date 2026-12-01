@@ -27,7 +27,7 @@ export type AppliedRow = {
 const ATS_LABEL: Record<string, string> = {
   greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", workday: "Workday", icims: "iCIMS", smartrecruiters: "SmartRecruiters",
   workable: "Workable", bamboohr: "BambooHR", breezy: "Breezy", jazzhr: "JazzHR", recruitee: "Recruitee", rippling: "Rippling",
-  taleo: "Taleo", successfactors: "SuccessFactors",
+  taleo: "Taleo", successfactors: "SuccessFactors", amazon: "Amazon jobs",
 };
 
 function atsName(source: string | null, externalId: string | null, applyUrl: string): string | null {

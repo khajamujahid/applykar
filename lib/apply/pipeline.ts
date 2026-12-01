@@ -425,6 +425,7 @@ export function atsDeadlineMs(source: string): number {
     workday: 420_000,
     taleo: 120_000,
     successfactors: 120_000,
+    amazon: 180_000,
   };
   return limits[source] ?? 90_000;
 }

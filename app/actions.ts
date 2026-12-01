@@ -343,7 +343,7 @@ export async function saveAtsPasswordAction(password: string) {
   const value = password.trim();
   if (value.length > 0 && value.length < 8) return { ok: false as const, error: "Use at least 8 characters" };
   const id = await targetProfileId();
-  await updateAnswers(id, [{ key: "ats_password", question: "Career-site account password (Workday / iCIMS)", answer: value }]);
+  await updateAnswers(id, [{ key: "ats_password", question: "Career-site account password (Workday / iCIMS / Amazon jobs)", answer: value }]);
   revalidatePath("/settings");
   return { ok: true as const };
 }

@@ -156,7 +156,7 @@ function AtsPassword({ has }: { has: boolean }) {
   return (
     <div className="border-t border-border pt-3 text-[13.5px]">
       <p className="font-medium">Career-site account password</p>
-      <p className="mt-0.5 text-[12px] text-muted-foreground">Workday and iCIMS make you create an account per employer. The bot uses this password (with your login email) to create them. Use a password you don&apos;t use anywhere else.</p>
+      <p className="mt-0.5 text-[12px] text-muted-foreground">Workday and iCIMS make you create an account per employer. The bot uses this password (with your login email) to create them. Amazon jobs also signs in with it: set your amazon.jobs account to this same password (Applykar never creates the Amazon account and skips any sign-in code). Use a password you don&apos;t use anywhere else.</p>
       <form
         className="mt-2 flex items-center gap-2"
         onSubmit={(e) => {

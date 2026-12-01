@@ -94,7 +94,7 @@ export async function rememberQuestions(profileId: string, labels: string[]): Pr
   const fresh: AnswerRecord[] = [];
   for (const raw of labels) {
     const question = cleanQuestion(raw);
-    if (!question || question.length > 300 || /unsupported application site/i.test(question)) continue;
+    if (!question || question.length > 300 || /unsupported application site|^needs you: (captcha|blocked)|^amazon jobs (sign-in|account|password|application|step)|^already applied/i.test(question)) continue;
     if (matchAnswerKey(question, answers)) continue;
     const key = customAnswerKey(question);
     if (!fresh.some((f) => f.key === key)) fresh.push({ key, question, answer: "" });
