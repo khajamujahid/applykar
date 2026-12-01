@@ -14,6 +14,10 @@ export const JOB_SOURCES = [
   "adzuna",
   "usajobs",
   "jsearch",
+  "remoteok",
+  "jobicy",
+  "himalayas",
+  "hnhiring",
 ] as const;
 
 export const BOARD_SOURCES = [

@@ -54,6 +54,10 @@ export const jobSource = pgEnum("job_source", [
   "breezy",
   "rippling",
   "jazzhr",
+  "remoteok",
+  "jobicy",
+  "himalayas",
+  "hnhiring",
 ]);
 
 

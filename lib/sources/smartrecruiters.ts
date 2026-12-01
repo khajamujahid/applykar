@@ -1,4 +1,5 @@
 import type { NormalizedJob, Workplace } from "@/lib/domain";
+import { isTitleRelevant } from "@/lib/feed/relevance";
 import { htmlToText, asRecord, asString, parseDate } from "@/lib/text";
 import { fetchJson, NotFoundError } from "@/lib/sources/http";
 import type { BoardAdapter, FetchLike } from "@/lib/sources/types";
@@ -100,8 +101,11 @@ export const smartrecruitersAdapter: BoardAdapter = {
       if (content.length === 0 || offset >= total) break;
     }
     const details: Record<string, unknown> = {};
-    const newest = process.env.SR_DETAILS === "0" ? [] : listings.slice(0, 25);
-    await mapPool(newest, 4, async (job) => {
+    const want =
+      process.env.SR_DETAILS === "0"
+        ? []
+        : listings.filter((job) => isTitleRelevant(asString(job.name) ?? "")).slice(0, 25);
+    await mapPool(want, 4, async (job) => {
       const id = asString(job.id);
       if (!id) return;
       const detail = await fetchDetail(company.slug, id, fetchImpl);

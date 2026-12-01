@@ -4,6 +4,7 @@ import { formatSalary } from "@/lib/domain";
 import { getDb } from "@/lib/db/client";
 import { applications, jobStates, jobs } from "@/lib/db/schema";
 import { jobTypeOf, matchesListing } from "@/lib/feed/listing";
+import { TITLE_NOISE_POSTGRES, TITLE_RELEVANT_POSTGRES } from "@/lib/feed/relevance";
 import { passesHardFilters, scoreJob } from "@/lib/fit/score";
 import { getProfile } from "@/lib/services/profiles";
 
@@ -149,33 +150,51 @@ export async function searchJobs(profileId: string, filters: JobFilters = {}, op
   const profile = await getProfile(profileId);
   if (!profile) return { jobs: [], total: 0, newSinceVisit: 0 };
   const notHidden = or(isNull(jobStates.hidden), eq(jobStates.hidden, false));
-  const where = [isNull(jobs.staleAt), isNull(jobs.duplicateOf), notHidden];
-  if (filters.savedOnly) where.push(eq(jobStates.saved, true));
+  const jobWhere = [isNull(jobs.staleAt), isNull(jobs.duplicateOf)];
+  const stateWhere = [notHidden];
+  if (filters.savedOnly) stateWhere.push(eq(jobStates.saved, true));
   if (filters.q) {
     const clean = filters.q.replace(/[%_]/g, "").trim();
     const words = clean.split(/\s+/).filter(Boolean).slice(0, 6);
     const titleAll = and(...words.map((w) => ilike(jobs.title, `%${w}%`)));
     const search = or(titleAll, ilike(jobs.companyName, `%${clean}%`));
-    if (search) where.push(search);
+    if (search) jobWhere.push(search);
   }
-  if (filters.sources?.length) where.push(inArray(jobs.source, filters.sources));
-  if (!(filters.includeNonUs ?? !profile.usaOnly)) where.push(sql`${jobs.usScope} <> 'non_us'`);
-  if (!(filters.includeW2Only ?? !profile.skipW2Only)) where.push(eq(jobs.w2Only, false));
-  if (filters.workplace?.length) where.push(inArray(jobs.workplace, filters.workplace));
-  if (filters.yoeMax) where.push(sql`(${jobs.yoeMin} IS NULL OR ${jobs.yoeMin} <= ${filters.yoeMax})`);
+  if (filters.sources?.length) jobWhere.push(inArray(jobs.source, filters.sources));
+  if (!(filters.includeNonUs ?? !profile.usaOnly)) jobWhere.push(sql`${jobs.usScope} <> 'non_us'`);
+  if (!(filters.includeW2Only ?? !profile.skipW2Only)) jobWhere.push(eq(jobs.w2Only, false));
+  if (filters.workplace?.length) jobWhere.push(inArray(jobs.workplace, filters.workplace));
+  if (filters.yoeMax) jobWhere.push(sql`(${jobs.yoeMin} IS NULL OR ${jobs.yoeMin} <= ${filters.yoeMax})`);
   if (filters.near) {
     const term = `%${filters.near.replace(/[%_]/g, "")}%`;
-    where.push(sql`(${jobs.locationRaw} ILIKE ${term} OR ${jobs.city} ILIKE ${term} OR ${jobs.region} ILIKE ${term})`);
+    jobWhere.push(sql`(${jobs.locationRaw} ILIKE ${term} OR ${jobs.city} ILIKE ${term} OR ${jobs.region} ILIKE ${term})`);
   }
   if (!filters.savedOnly && filters.tab !== "liked" && filters.tab !== "applied") {
-    // Only dated postings inside the window count as "posted" (undated boards are kept but not shown as fresh).
     const since = new Date(Date.now() - windowHours(filters) * 3_600_000);
-    where.push(sql`${jobs.postedAt} >= ${since}`);
+    // Prefer the posted_at index; also include not-yet-backfilled rows whose first-seen is in the window.
+    jobWhere.push(sql`(${jobs.postedAt} >= ${since} OR (${jobs.postedAt} IS NULL AND ${jobs.firstSeenAt} >= ${since}))`);
   }
   const tab = filters.tab ?? "recommended";
-  if (tab === "liked") where.push(eq(jobStates.saved, true));
-  if (tab === "applied") where.push(inArray(applications.status, ["applied", "interview", "rejected"]));
-  if (tab === "external") where.push(eq(jobs.source, "captured"));
+  if (tab === "liked") stateWhere.push(eq(jobStates.saved, true));
+  if (tab === "applied") stateWhere.push(inArray(applications.status, ["applied", "interview", "rejected"]));
+  if (tab === "external") jobWhere.push(eq(jobs.source, "captured"));
+  if (tab === "recommended" && !filters.q && !filters.savedOnly) {
+    const titlePatterns = profile.targetTitles
+      .map((title) => `%${title.replace(/[%_]/g, "").trim()}%`)
+      .filter((title) => title.length > 3);
+    const skills = profile.skills.map((skill) => skill.trim().toLowerCase()).filter(Boolean);
+    const titleMatch =
+      titlePatterns.length > 0
+        ? sql`${jobs.title} ILIKE ANY (ARRAY[${sql.join(titlePatterns.map((pattern) => sql`${pattern}`), sql`, `)}]::text[])`
+        : sql`false`;
+    const skillMatch = skills.length > 0 ? sql`${jobs.skillTags} && ${skills}::text[]` : sql`false`;
+    jobWhere.push(sql`(
+      (${jobs.title} ~* ${TITLE_RELEVANT_POSTGRES} AND ${jobs.title} !~* ${TITLE_NOISE_POSTGRES})
+      OR ${titleMatch}
+      OR ${skillMatch}
+    )`);
+  }
+  const where = [...jobWhere, ...stateWhere];
   const db = getDb();
   const base = () =>
     db
@@ -183,11 +202,12 @@ export async function searchJobs(profileId: string, filters: JobFilters = {}, op
       .from(jobs)
       .leftJoin(jobStates, and(eq(jobStates.jobId, jobs.id), eq(jobStates.profileId, profileId)))
       .leftJoin(applications, and(eq(applications.jobId, jobs.id), eq(applications.profileId, profileId)));
+  const fetchLimit = tab === "recommended" ? Math.max(4000, (filters.limit ?? 60) * 4) : Math.max(600, (filters.limit ?? 60) * 4);
   const [rows, counts] = await Promise.all([
     base()
       .where(and(...where))
       .orderBy(sql`${jobs.postedAt} DESC NULLS LAST`)
-      .limit(Math.max(600, (filters.limit ?? 60) * 4)),
+      .limit(fetchLimit),
     countFeed(profileId, where, notHidden, seenSince, filters.savedOnly || tab === "liked" || tab === "applied"),
   ]);
   const scored = rows

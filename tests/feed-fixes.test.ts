@@ -1,0 +1,254 @@
+import { describe, expect, it } from "vitest";
+import { applyUrlKey, dedupeKey, markDuplicates } from "@/lib/dedupe";
+import { detectUsScope, detectWorkplace, parseSalary } from "@/lib/enrich/rules";
+import { isTitleRelevant, keepUsJob } from "@/lib/feed/relevance";
+import { salaryAdjustment, scoreJob } from "@/lib/fit/score";
+import { defaultProfile } from "@/lib/profile/defaults";
+import type { ProfileRecord, ScoredJob } from "@/lib/domain";
+import { parseHimalayas, parseHnComments, parseJobicy, parseRemoteOk } from "@/lib/sources/public";
+
+const profile: ProfileRecord = {
+  ...defaultProfile(),
+  id: "profile-1",
+  email: "khaja@applykar.local",
+  skills: ["python", "sql"],
+  targetTitles: ["software engineer", "data engineer"],
+  locations: ["Remote", "United States"],
+  yearsExperience: 6,
+  onboardingComplete: true,
+};
+
+function job(overrides: Partial<ScoredJob> = {}): ScoredJob {
+  return {
+    jobType: "full_time",
+    isNew: false,
+    id: "job-1",
+    title: "Senior Data Engineer",
+    companyName: "Acme",
+    source: "greenhouse",
+    locationRaw: "Remote, United States",
+    city: null,
+    region: null,
+    workplace: "remote",
+    seniority: "senior",
+    yoeMin: 4,
+    salaryLabel: "$110k",
+    salaryMin: 110000,
+    salaryMax: 120000,
+    salaryInterval: "year",
+    w2Only: false,
+    c2cFriendly: false,
+    noSponsorship: false,
+    usScope: "us",
+    applyUrl: "https://example.com/apply",
+    sourceUrl: null,
+    postedAt: null,
+    skillTags: ["python", "sql"],
+    score: 0,
+    scoreNotes: [],
+    breakdown: { skills: 0, experience: 0, title: 0, location: 0 },
+    why: "",
+    saved: false,
+    hidden: false,
+    applicationId: null,
+    applicationStatus: null,
+    description: null,
+    ...overrides,
+  };
+}
+
+describe("F7 parseSalary", () => {
+  it("still parses yearly and hourly pay", () => {
+    expect(parseSalary("$140,000 - $180,000 a year")).toMatchObject({ min: 140000, max: 180000, interval: "year" });
+    expect(parseSalary("$140k–$180k")).toMatchObject({ min: 140000, max: 180000, interval: "year" });
+    expect(parseSalary("$65 - $80 per hour")).toMatchObject({ min: 65, max: 80, interval: "hour" });
+    expect(parseSalary("USD 160000")).toMatchObject({ min: 160000, interval: "year" });
+  });
+
+  it("does not treat years of experience or sign-on bonuses as salary", () => {
+    expect(parseSalary("3-5 years of experience")).toMatchObject({ min: null, max: null });
+    expect(parseSalary("4 to 7 years")).toMatchObject({ min: null, max: null });
+    expect(parseSalary("$1000 sign on bonus")).toMatchObject({ min: null, max: null });
+    expect(parseSalary("Salary: $0 - $0")).toMatchObject({ min: null, max: null });
+  });
+});
+
+describe("F8 detectUsScope", () => {
+  it("does not treat DE/UT as US states when a foreign country is present", () => {
+    expect(detectUsScope({ location: "Berlin, DE | Germany (REMOTE) | Stuttgart, DE" })).toBe("non_us");
+    expect(detectUsScope({ location: "Leusden, UT 3833LB, Netherlands" })).toBe("non_us");
+    expect(detectUsScope({ location: "Czechia" })).toBe("non_us");
+    expect(detectUsScope({ location: "Romania" })).toBe("non_us");
+  });
+
+  it("still recognizes real US locations", () => {
+    expect(detectUsScope({ location: "Austin, TX" })).toBe("us");
+    expect(detectUsScope({ location: "Los Angeles, CA" })).toBe("us");
+    expect(detectUsScope({ location: "Wilmington, DE" })).toBe("us");
+    expect(detectUsScope({ location: "New York, NY | London, UK" })).toBe("us");
+    expect(detectUsScope({ location: "Remote" })).toBe("unknown");
+  });
+});
+
+describe("F12 workplace and keepUs", () => {
+  it("prefers remote in the title", () => {
+    expect(detectWorkplace("onsite", "Remote Software Engineer\nOn-site in Austin")).toBe("remote");
+  });
+
+  it("drops unknown-scope jobs with an empty location unless they are remote or US-described", () => {
+    expect(keepUsJob({ usScope: "unknown", workplace: "unknown", locationRaw: null, title: "Cook" })).toBe(false);
+    expect(keepUsJob({ usScope: "unknown", workplace: "remote", locationRaw: null, title: "Engineer" })).toBe(true);
+    expect(keepUsJob({ usScope: "us", workplace: "onsite", locationRaw: "Austin, TX", title: "Engineer" })).toBe(true);
+  });
+});
+
+describe("F9 apply URL dedupe", () => {
+  it("collapses the same apply URL even when titles differ slightly", () => {
+    expect(applyUrlKey("https://boards.greenhouse.io/acme/jobs/123?gh_jid=123")).toBe(
+      applyUrlKey("https://www.boards.greenhouse.io/acme/jobs/123"),
+    );
+    const mapping = markDuplicates([
+      { id: "a", dedupeKey: "acme|engineer|nyc", applyUrlKey: applyUrlKey("https://jobs.example/1"), richness: 10, firstSeenAt: 1 },
+      { id: "b", dedupeKey: "acme|software-engineer|new-york", applyUrlKey: applyUrlKey("https://jobs.example/1"), richness: 50, firstSeenAt: 2 },
+    ]);
+    expect(mapping.get("b")).toBeNull();
+    expect(mapping.get("a")).toBe("b");
+    expect(dedupeKey({ companyName: "Acme", title: "Engineer", locationRaw: "NYC", workplace: "onsite" })).toContain("acme");
+  });
+});
+
+describe("F10 ranking", () => {
+  it("scores an in-band remote role above a clearly over-max onsite role", () => {
+    const fit = scoreJob(job(), profile).score;
+    const rich = scoreJob(
+      job({
+        title: "Principal Machine Learning Engineer",
+        locationRaw: "San Jose, CA",
+        workplace: "onsite",
+        salaryMin: 212000,
+        salaryMax: 357000,
+        skillTags: ["python"],
+      }),
+      profile,
+    ).score;
+    expect(salaryAdjustment(job(), profile)).toBeGreaterThan(0);
+    expect(salaryAdjustment(job({ salaryMin: 212000, salaryMax: 357000, salaryInterval: "year" }), profile)).toBeLessThan(0);
+    expect(fit).toBeGreaterThan(rich);
+  });
+});
+
+describe("title relevance", () => {
+  it("keeps software/data titles and drops noise", () => {
+    expect(isTitleRelevant("Senior Data Engineer")).toBe(true);
+    expect(isTitleRelevant("Software Engineer")).toBe(true);
+    expect(isTitleRelevant("CNC Programmer")).toBe(false);
+    expect(isTitleRelevant("Software Engineering Intern")).toBe(false);
+  });
+});
+
+describe("public source parsers", () => {
+  it("parses RemoteOK, keeps US listings, and attributes the RemoteOK URL", () => {
+    const [parsed] = parseRemoteOk([
+      { legal: "link back" },
+      {
+        id: "1",
+        position: "Python Engineer",
+        company: "Ada",
+        location: "US Only",
+        url: "https://remoteOK.com/remote-jobs/1",
+        apply_url: "https://remoteOK.com/remote-jobs/1",
+        description: "<p>Build APIs. Apply at https://boards.greenhouse.io/ada/jobs/99</p>",
+        date: "2026-11-30T00:00:00Z",
+        salary_min: 0,
+        salary_max: 0,
+      },
+      { id: "2", position: "Engineer", company: "EuCo", location: "Europe", url: "https://remoteOK.com/remote-jobs/2", date: "2026-11-30T00:00:00Z" },
+    ]);
+    expect(parsed?.source).toBe("remoteok");
+    expect(parsed?.sourceUrl).toContain("remoteOK.com");
+    expect(parsed?.applyUrl).toContain("greenhouse.io");
+  });
+
+  it("parses Jobicy and Himalayas and drops expired rows", () => {
+    const [jobicy] = parseJobicy({
+      jobs: [
+        {
+          id: 10,
+          jobTitle: "Backend Engineer",
+          companyName: "Oura",
+          url: "https://jobicy.com/jobs/10",
+          jobGeo: "USA",
+          jobDescription: "<p>Python role</p>",
+          pubDate: "2026-11-28T00:00:00Z",
+          expiryDate: "2026-12-30T00:00:00Z",
+          salaryMin: 100000,
+          salaryMax: 120000,
+          salaryPeriod: "yearly",
+        },
+        {
+          id: 11,
+          jobTitle: "Old Role",
+          companyName: "Oura",
+          url: "https://jobicy.com/jobs/11",
+          jobGeo: "USA",
+          pubDate: "2026-11-01T00:00:00Z",
+          expiryDate: "2026-11-02T00:00:00Z",
+        },
+      ],
+    });
+    expect(jobicy?.source).toBe("jobicy");
+    expect(jobicy?.title).toBe("Backend Engineer");
+
+    const [himalaya] = parseHimalayas({
+      jobs: [
+        {
+          title: "Data Engineer",
+          companyName: "VanEck",
+          guid: "https://himalayas.app/jobs/1",
+          applicationLink: "https://himalayas.app/jobs/1",
+          locationRestrictions: ["United States"],
+          description: "<p>SQL</p>",
+          pubDate: 1796098185,
+          expiryDate: 1896098185,
+        },
+        {
+          title: "Sales Lead",
+          companyName: "EU Co",
+          guid: "https://himalayas.app/jobs/2",
+          locationRestrictions: ["Germany"],
+          pubDate: 1796098185,
+          expiryDate: 1896098185,
+        },
+      ],
+    });
+    expect(himalaya?.source).toBe("himalayas");
+    expect(himalaya?.title).toBe("Data Engineer");
+  });
+
+  it("parses HN Who's Hiring comments", () => {
+    const [parsed] = parseHnComments(
+      [
+        {
+          objectID: "99",
+          parent_id: "50338728",
+          created_at: "2026-11-03T00:00:00Z",
+          comment_text: "Acme (Remote US) | Senior Python Engineer | Remote<br/>We're hiring. https://boards.greenhouse.io/acme/jobs/1",
+        },
+        {
+          objectID: "100",
+          parent_id: "99",
+          created_at: "2026-11-03T00:00:00Z",
+          comment_text: "Are you still accepting applications?",
+        },
+      ],
+      "50338728",
+    );
+    expect(parsed?.source).toBe("hnhiring");
+    expect(parsed?.companyName).toContain("Acme");
+    expect(parsed?.applyUrl).toContain("greenhouse.io");
+    expect(parsed?.sourceUrl).toContain("news.ycombinator.com/item?id=99");
+    expect(parseHnComments([
+      { objectID: "100", parent_id: "99", created_at: "2026-11-03T00:00:00Z", comment_text: "Are you still accepting applications?" },
+    ], "50338728")).toHaveLength(0);
+  });
+});
