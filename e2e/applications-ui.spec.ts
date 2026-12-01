@@ -10,34 +10,34 @@ test.beforeEach(async ({ page }) => {
 
 test("applications: tabs, search, tailored link, no View proof, captcha Open & finish", async ({ page }) => {
   await page.goto("/applications");
-  await expect(page.getByText("Captcha Corp").first()).toBeVisible();
+  await expect(page.getByText("Captcha Corp").filter({ visible: true }).first()).toBeVisible();
   await expect(page.getByText("View proof")).toHaveCount(0);
   // Captcha row offers Open & finish.
-  await expect(page.getByRole("link", { name: /Open & finish/ }).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: /Open & finish/ }).filter({ visible: true }).first()).toBeVisible();
   // Tailored resume link on the row that has one, and it opens the resume tab.
-  const tailored = page.getByRole("link", { name: "Tailored resume" }).first();
+  const tailored = page.getByRole("link", { name: "Tailored resume" }).filter({ visible: true }).first();
   await expect(tailored).toBeVisible();
   await tailored.click();
   await expect(page).toHaveURL(/tab=resume/);
-  await expect(page.getByRole("link", { name: /download/i }).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: /download/i }).filter({ visible: true }).first()).toBeVisible();
   // Search (server-side, debounced).
   await page.goto("/applications");
   const box = page.getByPlaceholder(/search/i);
   await box.fill("searchable");
   await expect(page).toHaveURL(/q=searchable/, { timeout: 5_000 });
-  await expect(page.getByText("Searchable Labs").first()).toBeVisible();
+  await expect(page.getByText("Searchable Labs").filter({ visible: true }).first()).toBeVisible();
   await expect(page.getByText("Captcha Corp")).toHaveCount(0);
   await box.fill("PLATFORM");
-  await expect(page.getByText("Applied Inc").first()).toBeVisible();
+  await expect(page.getByText("Applied Inc").filter({ visible: true }).first()).toBeVisible();
   // Tabs keep the query.
   await page.goto("/applications?q=engineer");
-  await page.getByRole("link", { name: /^Failed/ }).first().click();
+  await page.getByRole("link", { name: /^Failed/ }).filter({ visible: true }).first().click();
   await expect(page).toHaveURL(/status=failed/);
   await expect(page).toHaveURL(/q=engineer/);
-  await expect(page.getByText("Failure LLC").first()).toBeVisible();
+  await expect(page.getByText("Failure LLC").filter({ visible: true }).first()).toBeVisible();
   await expect(page.getByText("Applied Inc")).toHaveCount(0);
-  await page.getByRole("link", { name: /^Needs info/ }).first().click();
-  await expect(page.getByText("Captcha Corp").first()).toBeVisible();
+  await page.getByRole("link", { name: /^Needs info/ }).filter({ visible: true }).first().click();
+  await expect(page.getByText("Captcha Corp").filter({ visible: true }).first()).toBeVisible();
   await expect(page.getByText("Failure LLC")).toHaveCount(0);
   await page.screenshot({ path: "/workspace/applykar-proofs/ui/applications-needs-info.png", fullPage: true });
 });
