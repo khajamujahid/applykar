@@ -26,7 +26,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         }),
       ]
     : [],
-  session: { strategy: "jwt" },
+  // L-2: 7-day sessions; a removed email loses access on its next request (jwt/session callbacks below).
+  session: { strategy: "jwt", maxAge: 7 * 24 * 60 * 60 },
   pages: { signIn: "/login", error: "/login" },
   trustHost: true,
   callbacks: {
@@ -60,11 +61,13 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         token.name = user.name ?? "Khaja Mujahiddin Mohammed";
         token.sub = "owner";
       }
+      // Re-check the allowlist on every request so removing an email ends its existing session.
+      if (typeof token.email !== "string" || !isAllowedEmail(token.email)) return {};
       return token;
     },
     session({ session, token }) {
       const email = typeof token.email === "string" ? token.email : null;
-      if (!email || !isAllowedEmail(email)) return session;
+      if (!email || !isAllowedEmail(email)) return { ...session, user: undefined } as unknown as typeof session;
       session.user = {
         ...session.user,
         id: "owner",

@@ -1,3 +1,4 @@
+import { isAllowedEmail } from "@/lib/auth-allowlist";
 import { NextResponse } from "next/server";
 import { auth } from "@/auth";
 
@@ -5,7 +6,7 @@ const protectedPrefixes = ["/feed", "/applications", "/inbox", "/onboarding", "/
 
 export default auth((request) => {
   const path = request.nextUrl.pathname;
-  const signedIn = Boolean(request.auth?.user?.email);
+  const signedIn = isAllowedEmail(request.auth?.user?.email);
   const isProtected = protectedPrefixes.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
   if (isProtected && !signedIn) {
     const login = new URL("/login", request.nextUrl.origin);

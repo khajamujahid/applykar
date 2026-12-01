@@ -1,3 +1,4 @@
+import { isAllowedEmail } from "@/lib/auth-allowlist";
 import { cookies } from "next/headers";
 import { auth } from "@/auth";
 import { PROFILE_COOKIE } from "@/lib/current";
@@ -9,7 +10,7 @@ import { safeEqual } from "@/lib/secret";
 export async function apiProfile(): Promise<{ email: string; profile: ProfileRecord } | null> {
   const session = await auth();
   const email = session?.user?.email;
-  if (!email) return null;
+  if (!email || !isAllowedEmail(email)) return null;
   const jar = await cookies();
   return { email, profile: await ensureOwner(email, jar.get(PROFILE_COOKIE)?.value) };
 }
