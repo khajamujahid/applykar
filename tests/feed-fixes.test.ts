@@ -182,6 +182,12 @@ describe("F8 detectUsScope", () => {
     expect(detectUsScope({ location: "Geneva, IL, United States" })).toBe("us");
     expect(detectUsScope({ location: "Notre Dame, IN, United States" })).toBe("us");
     expect(detectUsScope({ location: "Ontario, CA, United States" })).toBe("us");
+    expect(detectUsScope({ location: "Brazil, IN, United States", city: "Brazil", region: "IN", country: "us" })).toBe("us");
+    expect(detectUsScope({ location: "Peru, IL, United States", city: "Peru", region: "IL", country: "us" })).toBe("us");
+    expect(detectUsScope({ location: "Mexico, MO, United States", city: "Mexico", region: "MO", country: "us" })).toBe("us");
+    expect(detectUsScope({ location: "Lake Wales, FL, United States", city: "Lake Wales", region: "FL", country: "us" })).toBe("us");
+    expect(detectUsScope({ location: "North Wales, PA, United States", city: "North Wales", region: "PA", country: "us" })).toBe("us");
+    expect(detectUsScope({ location: "Las Cruces, New Mexico, United States", city: "Las Cruces", region: "New Mexico", country: "United States" })).toBe("us");
   });
 });
 

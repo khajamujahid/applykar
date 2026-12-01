@@ -364,8 +364,14 @@ function hasColombiaTrailingCo(text: string): boolean {
 const NON_US_COUNTRIES =
   "united kingdom|england|scotland|wales|germany|deutschland|france|india|canada|australia|singapore|japan|netherlands|ireland|brazil|mexico|spain|italy|sweden|norway|denmark|finland|poland|portugal|israel|china|korea|taiwan|switzerland|europe|european union|uae|emea|apac|latam|latin america|czechia|czech republic|czech|malaysia|romania|pakistan|ukraine|hungary|austria|belgium|greece|turkey|thailand|vietnam|philippines|indonesia|argentina|chile|colombia|peru|nigeria|kenya|south africa|egypt|saudi arabia|hong kong|new zealand|united arab emirates";
 
+function placeForCountryMatch(text: string): string {
+  return fold(text)
+    .replace(/\bnew mexico\b/gi, " ")
+    .replace(/\b(lake|north|south|west|new)\s+wales\b/gi, " ");
+}
+
 function hasForeignCountry(text: string): boolean {
-  return new RegExp(`\\b(${NON_US_COUNTRIES})\\b`, "i").test(fold(text));
+  return new RegExp(`\\b(${NON_US_COUNTRIES})\\b`, "i").test(placeForCountryMatch(text));
 }
 
 /** Cities that should stay non-US even if a USPS abbreviation is also present (not Ontario, CA / Vancouver, WA). */
@@ -461,10 +467,17 @@ function segmentUs(segment: string): "us" | "non_us" | "unknown" {
 /** True when a location is a worldwide country list (US mentioned among several other countries). */
 export function isWorldwideCountryList(text: string | null | undefined): boolean {
   if (!text?.trim()) return false;
+  const seen = new Set<string>();
   const parts = decodeEntities(text)
     .split(/\s*[,|;]\s*/)
     .map((part) => part.trim())
-    .filter((part) => part && !/^remote(?:\s+only)?$/i.test(part));
+    .filter((part) => {
+      if (!part || /^remote(?:\s+only)?$/i.test(part)) return false;
+      const key = part.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   let us = 0;
   let foreign = 0;
   for (const part of parts) {
@@ -492,7 +505,9 @@ export function detectUsScope(input: {
   country?: string | null;
   description?: string | null;
 }): UsScope {
-  const rawPlace = decodeEntities([input.location, input.city, input.region].filter(Boolean).join(", "));
+  const location = (input.location ?? "").trim();
+  const extras = [input.city, input.region].filter((part): part is string => Boolean(part && part.trim()) && !location.toLowerCase().includes(part.trim().toLowerCase()));
+  const rawPlace = decodeEntities([location || null, ...extras].filter(Boolean).join(", "));
   // Long HN comment bodies sometimes land in locationRaw; only the location-like prefix counts.
   const place = rawPlace.length > 200 ? rawPlace.slice(0, 200) : rawPlace;
   const description = (input.description ?? "").slice(0, 400);
