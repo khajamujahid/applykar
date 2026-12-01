@@ -9,19 +9,20 @@ import { JobDetail } from "@/components/jobs/job-detail";
 import { AllFilters } from "@/components/jobs/all-filters";
 import { CompanyLogo, MatchRing, StatusPill, Tag, timeAgo } from "@/components/app/bits";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import type { ApplicationStatus, JobFilters, JobType, ScoredJob, Workplace } from "@/lib/domain";
+import type { ApplicationStatus, JobFilters, JobType, Workplace } from "@/lib/domain";
+import type { FeedCard } from "@/lib/feed/card";
 import { JOB_TYPE_LABEL } from "@/lib/domain";
 import { POSTED_OPTIONS, filtersToQuery } from "@/lib/filters";
 import { nextFeedLimit, shouldShowMore } from "@/lib/feed/pagination";
 
 export type CardStatus = { id?: string; status: ApplicationStatus; missing?: number };
 
-export function salaryText(job: Pick<ScoredJob, "salaryLabel" | "salaryInterval">): string | null {
+export function salaryText(job: Pick<FeedCard, "salaryLabel" | "salaryInterval">): string | null {
   if (!job.salaryLabel) return null;
   return job.salaryInterval === "hour" || /\/hr/.test(job.salaryLabel) ? job.salaryLabel : `${job.salaryLabel.replace(/\s*-\s*/, "–")}/yr`;
 }
 
-export function locationText(job: Pick<ScoredJob, "locationRaw" | "workplace" | "city" | "region">): string {
+export function locationText(job: Pick<FeedCard, "locationRaw" | "workplace" | "city" | "region">): string {
   if (job.workplace === "remote") return job.region || job.city ? `Remote · ${[job.city, job.region].filter(Boolean).join(", ")}` : "Remote, US";
   return job.locationRaw || [job.city, job.region].filter(Boolean).join(", ") || "United States";
 }
@@ -58,8 +59,9 @@ export function JobsView({
   selectedId,
   firstName,
   initialMessages,
+  loading = false,
 }: {
-  jobs: ScoredJob[];
+  jobs: FeedCard[];
   total: number;
   totalCapped?: boolean;
   newSinceVisit: number;
@@ -67,6 +69,7 @@ export function JobsView({
   selectedId: string | null;
   firstName: string;
   initialMessages: ChatMessageView[];
+  loading?: boolean;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -197,12 +200,13 @@ export function JobsView({
             {pending ? <Loader2 className="size-4 animate-spin text-primary" /> : null}
           </div>
           <p className="text-[13px] text-muted-foreground">
-            <span className="font-semibold text-foreground">Jobs</span> · {total.toLocaleString("en-US")}{totalCapped ? "+" : ""} results ·{" "}
-            <span className="font-medium text-primary">{newSinceVisit.toLocaleString("en-US")} new since last visit</span>
+            <span className="font-semibold text-foreground">Jobs</span> · {loading ? "Loading results" : `${total.toLocaleString("en-US")}${totalCapped ? "+" : ""} results`} ·{" "}
+            {loading ? <span>Finding matches…</span> : <span className="font-medium text-primary">{newSinceVisit.toLocaleString("en-US")} new since last visit</span>}
           </p>
         </div>
         <div ref={listRef} className="scroll-thin min-h-0 flex-1 space-y-2.5 overflow-y-auto px-5 pb-24 pt-4 lg:pb-4">
-          {visibleJobs.length === 0 ? (
+          {loading ? <FeedCardSkeleton /> : null}
+          {!loading && visibleJobs.length === 0 ? (
             <div className="rounded-xl border border-dashed border-border bg-white p-10 text-center text-muted-foreground">No jobs match these filters. Try a longer date range.</div>
           ) : null}
           {visibleJobs.map((job) => (
@@ -260,6 +264,26 @@ export function JobsView({
   );
 }
 
+function FeedCardSkeleton() {
+  return (
+    <>
+      {Array.from({ length: 8 }, (_, i) => (
+        <div key={i} className="h-[106px] animate-pulse rounded-xl border border-border bg-white px-4 py-3.5">
+          <div className="flex gap-3">
+            <div className="size-[46px] rounded-lg bg-muted" />
+            <div className="flex-1 space-y-2 pt-1">
+              <div className="h-3.5 w-2/3 rounded bg-muted" />
+              <div className="h-3 w-1/3 rounded bg-muted" />
+              <div className="h-3 w-1/2 rounded bg-muted" />
+            </div>
+          </div>
+        </div>
+      ))}
+    </>
+  );
+}
+
+
 function cap(s: string) {
   return s[0].toUpperCase() + s.slice(1);
 }
@@ -299,7 +323,7 @@ function JobCard({
   onSave,
   onApply,
 }: {
-  job: ScoredJob;
+  job: FeedCard;
   active: boolean;
   saved: boolean;
   status?: CardStatus;

@@ -3,9 +3,11 @@ import type { JobFilters, JobSource, ProfileRecord, ScoredJob, Seniority, Workpl
 import { formatSalary } from "@/lib/domain";
 import { hardFilterWhere } from "@/lib/feed/hard-filters";
 import { feedFetchLimit, feedPageSize, visibleFeedTotal } from "@/lib/feed/pagination";
+import { applyRankedScores, toFeedCardFromRow, type FeedCard } from "@/lib/feed/card";
 import {
   cardPrefetchIds,
   feedRankCacheKey,
+  feedRankProfileTag,
   invalidateFeedRank,
   isRecommendedRankCacheable,
   mergeRankedCards,
@@ -144,9 +146,29 @@ function selection(profileId: string) {
   };
 }
 
-/** List cards: no description_text and no embedding similarity (those made Recommended seq-scan 4k wide rows). */
-function listSelection(profileId: string) {
-  return selection(profileId);
+/** Visible feed-card columns only — no skill_tags or unused flags. */
+function cardSelection(profileId: string) {
+  return {
+    id: jobs.id,
+    title: jobs.title,
+    companyName: jobs.companyName,
+    source: jobs.source,
+    locationRaw: jobs.locationRaw,
+    city: jobs.city,
+    region: jobs.region,
+    workplace: jobs.workplace,
+    yoeMin: jobs.yoeMin,
+    salaryMin: jobs.salaryMin,
+    salaryMax: jobs.salaryMax,
+    salaryInterval: jobs.salaryInterval,
+    applyUrl: jobs.applyUrl,
+    sourceUrl: jobs.sourceUrl,
+    postedAt: jobs.postedAt,
+    firstSeenAt: jobs.firstSeenAt,
+    saved: jobStates.saved,
+    applicationId: applications.id,
+    applicationStatus: applications.status,
+  };
 }
 
 /** Columns needed to score, hard-filter, and listing-filter a job. URLs and application state stay off this path. */
@@ -220,7 +242,7 @@ function detailSelection(profileId: string) {
   };
 }
 
-export type JobSearchResult = { jobs: ScoredJob[]; total: number; newSinceVisit: number; totalCapped?: boolean };
+export type JobSearchResult = { jobs: FeedCard[]; total: number; newSinceVisit: number; totalCapped?: boolean };
 
 /** The feed shows "10,000+" past this; counting further means scanning the whole jobs heap on every feed load. */
 export const FEED_COUNT_CAP = 10_000;
@@ -305,6 +327,7 @@ export async function searchJobs(profileId: string, filters: JobFilters = {}, op
       );
     return {
       ids: scored.map((job) => job.id),
+      scores: scored.map((job) => job.score),
       fetched: rows.length,
       fetchLimit,
       afterFilters: scored.length,
@@ -316,22 +339,22 @@ export async function searchJobs(profileId: string, filters: JobFilters = {}, op
   };
 
   const ranked = isRecommendedRankCacheable(filters)
-    ? await withFeedRankCache(feedRankCacheKey(profileId, profileRankStamp(profile), filters), [`feed-rank-${profileId}`], computeRank)
+    ? await withFeedRankCache(feedRankCacheKey(profileId, profileRankStamp(profile), filters), [feedRankProfileTag(profileId)], computeRank)
     : await computeRank();
 
   const cardIds = cardPrefetchIds(ranked.ids, pageSize);
   const cardRows = cardIds.length
     ? await db
-        .select(listSelection(profileId))
+        .select(cardSelection(profileId))
         .from(jobs)
         .leftJoin(jobStates, and(eq(jobStates.jobId, jobs.id), eq(jobStates.profileId, profileId)))
         .leftJoin(applications, and(eq(applications.jobId, jobs.id), eq(applications.profileId, profileId)))
         .where(and(inArray(jobs.id, cardIds), isNull(jobs.staleAt), isNull(jobs.duplicateOf), or(isNull(jobStates.hidden), eq(jobStates.hidden, false))))
     : [];
-  const cards = mergeRankedCards(
+  const cards = applyRankedScores(
     ranked.ids,
-    cardRows.map((row) => toScored(row as JobRow, profile, false)),
-    pageSize,
+    ranked.scores ?? [],
+    mergeRankedCards(ranked.ids, cardRows.map((row) => toFeedCardFromRow(row)), pageSize),
   );
   const reconciled = visibleFeedTotal({
     sqlCount: ranked.sqlCount,
@@ -422,10 +445,10 @@ export async function hideJob(profileId: string, jobId: string, hidden = true): 
     .where(and(eq(jobStates.profileId, profileId), eq(jobStates.jobId, jobId)))
     .limit(1);
   await upsertState(profileId, jobId, hidden ? false : (current[0]?.saved ?? false), hidden);
-  invalidateFeedRank(profileId);
+  await invalidateFeedRank(profileId);
 }
 
-export async function listSaved(profileId: string): Promise<ScoredJob[]> {
+export async function listSaved(profileId: string): Promise<FeedCard[]> {
   const result = await searchJobs(profileId, { savedOnly: true, includeLeadership: true, includeNonUs: true, includeW2Only: true });
   return result.jobs;
 }

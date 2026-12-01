@@ -14,7 +14,7 @@ import { searchJobs } from "@/lib/services/jobs";
 export type AssistantJob = { id: string; title: string; companyName: string; score: number; salary: string | null; location: string | null };
 export type AssistantReply = { reply: string; jobs?: AssistantJob[]; navigate?: string; queued?: number; engine: string };
 
-const brief = (j: ScoredJob): AssistantJob => ({ id: j.id, title: j.title, companyName: j.companyName, score: j.score, salary: j.salaryLabel, location: j.locationRaw });
+const brief = (j: Pick<ScoredJob, "id" | "title" | "companyName" | "score" | "salaryLabel" | "locationRaw">): AssistantJob => ({ id: j.id, title: j.title, companyName: j.companyName, score: j.score, salary: j.salaryLabel, location: j.locationRaw });
 
 type SearchArgs = { query?: string; remote?: boolean; minSalary?: number; postedHours?: number; maxYears?: number };
 
@@ -35,7 +35,7 @@ async function runSearch(profile: ProfileRecord, args: SearchArgs) {
   return { filters, result };
 }
 
-async function applyTop(profile: ProfileRecord, count: number, args: SearchArgs = {}): Promise<{ queued: number; jobs: ScoredJob[] }> {
+async function applyTop(profile: ProfileRecord, count: number, args: SearchArgs = {}): Promise<{ queued: number; jobs: Array<Pick<ScoredJob, "id" | "title" | "companyName" | "score" | "salaryLabel" | "locationRaw" | "applicationStatus">> }> {
   const { result } = await runSearch(profile, args);
   const picked = result.jobs.filter((j) => !j.applicationStatus || j.applicationStatus === "failed").slice(0, Math.min(50, count));
   for (const job of picked) await queueApply(profile.id, job.id);

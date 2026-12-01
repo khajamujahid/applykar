@@ -514,8 +514,28 @@ async function main() {
             (SELECT count(*) FROM jobs WHERE stale_at IS NULL AND duplicate_of IS NULL) AS active_jobs`,
   );
   console.log(JSON.stringify({ ...stats, dbMb: mb, ...rows[0] }));
+  await revalidateFeedRankViaCron();
   finished = true;
   await pool.end();
+}
+
+
+/** Ask the Next.js ingest route to revalidateTag the feed rank cache. Never logs the secret. */
+async function revalidateFeedRankViaCron(): Promise<void> {
+  const base = (process.env.APPLYKAR_URL || process.env.AUTH_URL || "").replace(/\/$/, "");
+  const secret = process.env.CRON_SECRET;
+  if (!base || !secret) {
+    console.log("feed rank revalidate skipped (no origin or cron secret)");
+    return;
+  }
+  const res = await fetch(`${base}/api/cron/ingest?only=revalidate-feed`, {
+    headers: { authorization: `Bearer ${secret}` },
+    cache: "no-store",
+  }).catch((error: unknown) => {
+    console.log("feed rank revalidate failed:", error instanceof Error ? error.message : "request failed");
+    return null;
+  });
+  if (res) console.log(`feed rank revalidate status=${res.status}`);
 }
 
 main().catch(async (error: unknown) => {

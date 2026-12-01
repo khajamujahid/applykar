@@ -4,17 +4,17 @@ import { detectUsScope, detectWorkplace, parseSalary } from "@/lib/enrich/rules"
 import { isTitleRelevant, keepUsJob, titleRelevantPredicate } from "@/lib/feed/relevance";
 import { hardFilterWhere } from "@/lib/feed/hard-filters";
 import { FEED_PAGE_SIZE, FEED_SCORE_WINDOW, feedFetchLimit, feedPageSize, nextFeedLimit, shouldShowMore, visibleFeedTotal } from "@/lib/feed/pagination";
+import { applyRankedScores, toFeedCardFromRow } from "@/lib/feed/card";
 import {
   FEED_CARD_BACKFILL,
-  FEED_RANK_TTL_MS,
+  FEED_RANK_REVALIDATE_SECONDS,
+  FEED_RANK_TAG,
   cardPrefetchIds,
-  clearFeedRankMemory,
   feedRankCacheKey,
-  getCachedRank,
+  feedRankProfileTag,
   isRecommendedRankCacheable,
   mergeRankedCards,
   profileRankStamp,
-  setCachedRank,
   type RankedFeed,
 } from "@/lib/feed/rank-cache";
 import { salaryAdjustment, scoreJob } from "@/lib/fit/score";
@@ -254,8 +254,9 @@ describe("BUG-15 feed count matches showable cards", () => {
 });
 
 describe("feed rank cache and two-phase card merge", () => {
-  const sample = (ids: string[]): RankedFeed => ({
+  const sample = (ids: string[], scores = ids.map((_, i) => 90 - i)): RankedFeed => ({
     ids,
+    scores,
     fetched: ids.length,
     fetchLimit: 4000,
     afterFilters: ids.length,
@@ -287,18 +288,10 @@ describe("feed rank cache and two-phase card merge", () => {
     expect(filtered).not.toBe(a);
   });
 
-  it("caches a ranked list for about 5 minutes and drops it after expiry or invalidation", () => {
-    clearFeedRankMemory();
-    const key = feedRankCacheKey(profile.id, profileRankStamp(profile), {});
-    const value = sample(["a", "b", "c"]);
-    const t0 = 1_000_000;
-    setCachedRank(key, value, t0);
-    expect(getCachedRank(key, t0 + 1_000)?.ids).toEqual(["a", "b", "c"]);
-    expect(getCachedRank(key, t0 + FEED_RANK_TTL_MS - 1)?.ids).toEqual(["a", "b", "c"]);
-    expect(getCachedRank(key, t0 + FEED_RANK_TTL_MS)?.ids).toBeUndefined();
-    setCachedRank(key, value, t0);
-    clearFeedRankMemory(profile.id);
-    expect(getCachedRank(key, t0 + 1)).toBeNull();
+  it("relies on the Vercel data cache for about an hour and tags ingest plus the profile", () => {
+    expect(FEED_RANK_REVALIDATE_SECONDS).toBe(60 * 60);
+    expect(FEED_RANK_TAG).toBe("feed-rank");
+    expect(feedRankProfileTag("profile-1")).toBe("feed-rank-profile-1");
   });
 
   it("hydrates a page of cards in ranked order, skips missing (hidden) ids, and backfills", () => {
@@ -316,6 +309,39 @@ describe("feed rank cache and two-phase card merge", () => {
     expect(mid).toEqual({ total: 6391, capped: false });
     expect(shouldShowMore(80, 80, mid.total, mid.capped)).toBe(true);
     expect(shouldShowMore(160, 160, mid.total, mid.capped)).toBe(true);
+  });
+
+  it("attaches cached scores to slim cards without skill tags or score notes", () => {
+    const ranked = sample(["top", "kept"], [88, 71]);
+    const row = {
+      id: "top",
+      title: "Senior Python Engineer",
+      companyName: "Ada",
+      source: "greenhouse" as const,
+      locationRaw: "Remote, US",
+      city: null,
+      region: null,
+      workplace: "remote" as const,
+      yoeMin: 5,
+      salaryMin: 160000,
+      salaryMax: 200000,
+      salaryInterval: "year" as const,
+      applyUrl: "https://boards.greenhouse.io/ada/jobs/1",
+      sourceUrl: null,
+      postedAt: new Date(),
+      firstSeenAt: new Date(),
+      saved: false,
+      applicationId: null,
+      applicationStatus: null,
+    };
+    const card = toFeedCardFromRow(row);
+    expect(card.score).toBe(0);
+    expect(card.jobType).toBe("full_time");
+    expect("skillTags" in card).toBe(false);
+    expect("scoreNotes" in card).toBe(false);
+    expect("why" in card).toBe(false);
+    expect("description" in card).toBe(false);
+    expect(applyRankedScores(ranked.ids, ranked.scores, [card])[0]?.score).toBe(88);
   });
 });
 

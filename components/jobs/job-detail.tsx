@@ -5,11 +5,12 @@ import { ExternalLink, Loader2, X } from "lucide-react";
 import { CompanyLogo, Tag, timeAgo } from "@/components/app/bits";
 import { ApplyControl, type CardStatus, locationText, salaryText } from "@/components/jobs/jobs-view";
 import type { ScoredJob } from "@/lib/domain";
+import type { FeedCard } from "@/lib/feed/card";
 import { JOB_TYPE_LABEL } from "@/lib/domain";
 
 type Sections = { about: string[]; responsibilities: string[]; qualifications: string[]; benefits: string[]; pay: string[] };
 
-export function JobDetail({ jobId, initial, status, onClose, onApply }: { jobId: string; initial: ScoredJob | null; status?: CardStatus; onClose: () => void; onApply: () => void }) {
+export function JobDetail({ jobId, initial, status, onClose, onApply }: { jobId: string; initial: FeedCard | ScoredJob | null; status?: CardStatus; onClose: () => void; onApply: () => void }) {
   const [data, setData] = useState<{ job: ScoredJob; sections: Sections } | null>(null);
   const [loading, setLoading] = useState(true);
   useEffect(() => {

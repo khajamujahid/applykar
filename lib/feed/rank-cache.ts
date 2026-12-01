@@ -1,17 +1,22 @@
-import type { JobFilters, ProfileRecord, ScoredJob } from "@/lib/domain";
+import { revalidateTag, unstable_cache } from "next/cache";
+import type { JobFilters, ProfileRecord } from "@/lib/domain";
 
-/** Ranked-id cache TTL: long enough to make warm /feed cheap, short enough after ingest. */
-export const FEED_RANK_TTL_MS = 5 * 60 * 1000;
+/**
+ * Vercel data-cache lifetime for the ranked id list. Stale-while-revalidate: after
+ * this interval the next request still gets the cached list while a background
+ * recompute fills the cache. Ingest and profile edits call revalidateTag instead
+ * of waiting for the hour.
+ */
+export const FEED_RANK_REVALIDATE_SECONDS = 60 * 60;
 
 export const FEED_RANK_TAG = "feed-rank";
 
 /** Extra card ids fetched so a hidden/stale row in the cached window can be backfilled. */
 export const FEED_CARD_BACKFILL = 24;
 
-const MEMORY_CAP = 24;
-
 export type RankedFeed = {
   ids: string[];
+  scores: number[];
   fetched: number;
   fetchLimit: number;
   afterFilters: number;
@@ -20,10 +25,6 @@ export type RankedFeed = {
   fresh: number;
   computedAt: number;
 };
-
-type Entry = { value: RankedFeed; expiresAt: number };
-
-const memory = new Map<string, Entry>();
 
 function stableList(values: string[] | undefined): string[] {
   return values?.length ? [...values].sort() : [];
@@ -107,66 +108,35 @@ export function feedRankCacheKey(profileId: string, stamp: string, filters: JobF
   });
 }
 
-export function getCachedRank(key: string, now = Date.now()): RankedFeed | null {
-  const entry = memory.get(key);
-  if (!entry) return null;
-  if (entry.expiresAt <= now) {
-    memory.delete(key);
-    return null;
-  }
-  return entry.value;
+export function feedRankProfileTag(profileId: string): string {
+  return `${FEED_RANK_TAG}-${profileId}`;
 }
 
-export function setCachedRank(key: string, value: RankedFeed, now = Date.now(), ttlMs = FEED_RANK_TTL_MS): void {
-  if (memory.size >= MEMORY_CAP) {
-    const first = memory.keys().next().value;
-    if (first) memory.delete(first);
-  }
-  memory.set(key, { value, expiresAt: now + ttlMs });
-}
-
-export function clearFeedRankMemory(profileId?: string): void {
-  if (!profileId) {
-    memory.clear();
-    return;
-  }
-  for (const key of memory.keys()) {
-    if (key.includes(`"profileId":"${profileId}"`)) memory.delete(key);
-  }
-}
-
-/** Drop in-process entries and (when running inside Next) the shared data cache. */
-export function invalidateFeedRank(profileId?: string): void {
-  clearFeedRankMemory(profileId);
-  void revalidateFeedRankTag(profileId);
-}
-
-async function revalidateFeedRankTag(profileId?: string): Promise<void> {
+/**
+ * Purge the shared ranked-id data cache. Call this from a Next.js route or
+ * server action (the cron ingest route is the ingest path). Returns false when
+ * next/cache is unavailable, e.g. mass-ingest in a plain Node process.
+ */
+export async function invalidateFeedRank(profileId?: string): Promise<boolean> {
   try {
-    const { revalidateTag } = await import("next/cache");
-    if (profileId) revalidateTag(`${FEED_RANK_TAG}-${profileId}`, "max");
+    if (profileId) revalidateTag(feedRankProfileTag(profileId), "max");
     else revalidateTag(FEED_RANK_TAG, "max");
+    return true;
   } catch {
-    // mass-ingest and unit tests are not a Next request; the 5-minute TTL covers ingest.
+    return false;
   }
 }
 
 /**
- * Memory first (same isolate, no serialization), then Next's data cache so warm
- * instances can share a ranked list for ~5 minutes.
+ * Read the ranked id list from Vercel's data cache. On a stale hit the cached
+ * list is returned and the 4,000-row score is refreshed in the background, so
+ * a page load does not pay the recompute.
  */
 export async function withFeedRankCache(key: string, tags: string[], compute: () => Promise<RankedFeed>): Promise<RankedFeed> {
-  const hit = getCachedRank(key);
-  if (hit) return hit;
-  let value: RankedFeed;
-  try {
-    const { unstable_cache } = await import("next/cache");
-    value = await unstable_cache(compute, ["feed-rank", key], { revalidate: 300, tags: [FEED_RANK_TAG, ...tags] })();
-  } catch {
-    value = await compute();
-  }
-  setCachedRank(key, value);
-  return value;
+  return unstable_cache(compute, ["feed-rank", key], {
+    revalidate: FEED_RANK_REVALIDATE_SECONDS,
+    tags: [FEED_RANK_TAG, ...tags],
+  })();
 }
 
 /** Rebuild a page of cards in ranked order, skipping ids missing from the card fetch (hidden/stale). */
@@ -189,9 +159,4 @@ export function cardPrefetchIds(rankedIds: string[], pageSize: number, backfill 
 export function isRecommendedRankCacheable(filters: JobFilters): boolean {
   const tab = filters.tab ?? "recommended";
   return tab === "recommended" && !filters.savedOnly;
-}
-
-/** Kept so tests can assert scoring notes still attach to a hydrated card. */
-export function attachCachedOrder<T extends Pick<ScoredJob, "id">>(rankedIds: string[], cards: T[]): T[] {
-  return mergeRankedCards(rankedIds, cards, cards.length);
 }

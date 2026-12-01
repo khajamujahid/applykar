@@ -319,7 +319,7 @@ export async function ingestBatch(options: IngestOptions = {}): Promise<IngestSt
     }
   }
 
-  if (stats.added || stats.updated || stats.staled) invalidateFeedRank();
+  if (stats.added || stats.updated || stats.staled) await invalidateFeedRank();
   return stats;
 }
 

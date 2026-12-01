@@ -200,7 +200,7 @@ export async function updateProfile(id: string, patch: Partial<ProfileInput>): P
     .returning();
   const row = rows[0];
   if (!row) throw new Error("Profile not found");
-  invalidateFeedRank(id);
+  await invalidateFeedRank(id);
   return toProfile(row, patch.email ?? "");
 }
 
