@@ -86,6 +86,7 @@ export const applicationStatus = pgEnum("application_status", [
   "needs_info",
   "failed",
   "withdrawn",
+  "skipped",
 ]);
 
 const timestamps = {

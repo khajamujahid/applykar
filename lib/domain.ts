@@ -62,6 +62,7 @@ export const APPLICATION_STATUSES = [
   "needs_info",
   "failed",
   "withdrawn",
+  "skipped",
 ] as const;
 
 export const SALARY_INTERVALS = ["year", "hour"] as const;

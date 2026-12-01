@@ -15,7 +15,28 @@ const TABS: { key: string; label: string; statuses?: ApplicationStatus[] }[] = [
   { key: "applying", label: "Applying", statuses: ["queued", "applying", "ready_for_review"] },
   { key: "needs_info", label: "Needs info", statuses: ["needs_info"] },
   { key: "failed", label: "Failed", statuses: ["failed"] },
+  { key: "skipped", label: "Skipped", statuses: ["skipped"] },
 ];
+
+/** Exact time in his zone (America/New_York), e.g. "Dec 1, 2026, 9:42 AM ET". */
+function exactTime(iso: string): string {
+  return `${new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })} ET`;
+}
+
+function ResumeLinks({ id, compact = false }: { id: string; compact?: boolean }) {
+  const cls = `${compact ? "" : "inline-flex min-h-11 items-center "}text-[12.5px] font-medium text-[#2f2496] hover:underline`;
+  return (
+    <span className="inline-flex items-center gap-2">
+      <a href={`/api/applications/${id}/resume`} target="_blank" rel="noreferrer" className={cls}>
+        View PDF
+      </a>
+      <span className="text-muted-foreground">·</span>
+      <a href={`/api/applications/${id}/resume?download=1`} className={cls}>
+        Download
+      </a>
+    </span>
+  );
+}
 
 export default async function AppliedPage({ searchParams }: { searchParams: Promise<{ status?: string; q?: string }> }) {
   const { status = "all", q = "" } = await searchParams;
@@ -27,7 +48,7 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
     { label: "Applied", value: count(["applied", "interview"]) },
     { label: "Applying", value: count(["queued", "applying", "ready_for_review"]) },
     { label: "Needs info", value: count(["needs_info"]) },
-    { label: "Interviews", value: count(["interview"]) },
+    { label: "Skipped", value: count(["skipped"]) },
   ];
   const tab = TABS.find((t) => t.key === status) ?? TABS[0];
   const pool = found ?? rows;
@@ -80,7 +101,10 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
                 <div className="min-w-0 flex-1">
                   <p className="text-[14.5px] font-semibold leading-snug [overflow-wrap:anywhere]">{r.title}</p>
                   <p className="mt-0.5 text-[12.5px] text-[#3f3e55] [overflow-wrap:anywhere]">{r.companyName}</p>
-                  <p className="mt-1 text-[12px] text-[#2b2a3d]">{timeAgo(r.appliedAt ?? r.createdAt)}</p>
+                  <p className="mt-1 text-[12px] text-[#2b2a3d]">
+                    {exactTime(r.appliedAt ?? r.createdAt)} · {timeAgo(r.appliedAt ?? r.createdAt)}
+                    {r.ats ? ` · ${r.ats}` : ""}
+                  </p>
                 </div>
               </Link>
               <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -96,9 +120,7 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
               <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
                 {r.status === "ready_for_review" || r.status === "failed" ? <SubmitNowButton id={r.id} label={r.status === "failed" ? "Retry" : "Submit now"} /> : null}
                 {r.hasTailored ? (
-                  <Link href={`/applications/${r.id}?tab=resume`} className="inline-flex min-h-11 items-center text-[13px] font-medium text-[#2f2496] hover:underline">
-                    Tailored resume
-                  </Link>
+                  <ResumeLinks id={r.id} />
                 ) : (
                   <span className="inline-flex min-h-11 items-center text-[12.5px] text-muted-foreground">{r.status === "queued" || r.status === "applying" ? "Tailoring…" : "—"}</span>
                 )}
@@ -118,17 +140,17 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
             <thead className="bg-[#fbfbfd] text-left text-[12.5px] text-[#3f3e55]">
               <tr className="border-b border-border">
                 <th className="px-4 py-2.5 font-medium">Company &amp; Job</th>
-                <th className="px-4 py-2.5 font-medium">Date Applied</th>
+                <th className="px-4 py-2.5 font-medium">ATS</th>
+                <th className="px-4 py-2.5 font-medium">Time</th>
                 <th className="px-4 py-2.5 font-medium">Status</th>
-                <th className="px-4 py-2.5 font-medium" colSpan={2}>
-                  Actions
-                </th>
+                <th className="px-4 py-2.5 font-medium">Tailored resume</th>
+                <th className="px-4 py-2.5 font-medium">Job link</th>
               </tr>
             </thead>
             <tbody>
               {visible.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-12 text-center text-muted-foreground">
+                  <td colSpan={6} className="px-4 py-12 text-center text-muted-foreground">
                     {q.trim() ? `No applications match "${q.trim()}".` : "Nothing here yet. Press Apply on any job and it shows up here with its status."}
                   </td>
                 </tr>
@@ -144,7 +166,10 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
                       </div>
                     </div>
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-[#2b2a3d]">{timeAgo(r.appliedAt ?? r.createdAt)}</td>
+                  <td className="whitespace-nowrap px-4 py-3 text-[#2b2a3d]">{r.ats ?? "—"}</td>
+                  <td className="whitespace-nowrap px-4 py-3 text-[#2b2a3d]" title={timeAgo(r.appliedAt ?? r.createdAt)}>
+                    {exactTime(r.appliedAt ?? r.createdAt)}
+                  </td>
                   <td className="whitespace-nowrap px-4 py-3">
                     <span className="inline-flex items-center gap-3">
                       <StatusPill status={r.status} missing={r.missing} />
@@ -161,9 +186,7 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
                     <span className="inline-flex items-center gap-3">
                       {r.status === "ready_for_review" || r.status === "failed" ? <SubmitNowButton id={r.id} label={r.status === "failed" ? "Retry" : "Submit now"} /> : null}
                       {r.hasTailored ? (
-                        <Link href={`/applications/${r.id}?tab=resume`} className="text-[12.5px] font-medium text-[#2f2496] hover:underline">
-                          Tailored resume
-                        </Link>
+                        <ResumeLinks id={r.id} compact />
                       ) : (
                         <span className="text-[12.5px] text-muted-foreground">{r.status === "queued" || r.status === "applying" ? "Tailoring…" : "—"}</span>
                       )}

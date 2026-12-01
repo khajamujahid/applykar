@@ -55,6 +55,7 @@ export const STATUS_LABEL: Record<ApplicationStatus, string> = {
   rejected: "Rejected",
   failed: "Failed",
   withdrawn: "Withdrawn",
+  skipped: "Skipped",
 };
 
 const STATUS_STYLE: Record<ApplicationStatus, string> = {
@@ -67,10 +68,11 @@ const STATUS_STYLE: Record<ApplicationStatus, string> = {
   rejected: "bg-[#eef0f6] text-[#6b6a80]",
   failed: "bg-[#dc3d4b] text-white",
   withdrawn: "bg-[#eef0f6] text-[#6b6a80]",
+  skipped: "bg-[#eef0f6] text-[#6b6a80]",
 };
 
 export function StatusPill({ status, soft = false, missing = [] }: { status: ApplicationStatus; soft?: boolean; missing?: string[] }) {
-  if (needsCaptchaLabel(missing)) {
+  if (status !== "skipped" && needsCaptchaLabel(missing)) {
     return <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[12px] font-medium ${STATUS_STYLE.needs_info}`}>Needs you: captcha</span>;
   }
   if (soft && status === "applied")

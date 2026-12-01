@@ -3,6 +3,7 @@ import { getDb } from "@/lib/db/client";
 import { applications, jobs } from "@/lib/db/schema";
 import type { ApplicationStatus } from "@/lib/domain";
 import type { AppEvent } from "@/lib/apply/pipeline";
+import { applyTarget } from "@/lib/apply/hosts";
 
 export type AppliedRow = {
   id: string;
@@ -13,6 +14,8 @@ export type AppliedRow = {
   applyUrl: string;
   sourceUrl: string | null;
   locationRaw: string | null;
+  /** Career site the application went through (Greenhouse, Workday, …). */
+  ats: string | null;
   missing: string[];
   hasProof: boolean;
   hasTailored: boolean;
@@ -20,6 +23,18 @@ export type AppliedRow = {
   updatedAt: string;
   createdAt: string;
 };
+
+const ATS_LABEL: Record<string, string> = {
+  greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", workday: "Workday", icims: "iCIMS", smartrecruiters: "SmartRecruiters",
+  workable: "Workable", bamboohr: "BambooHR", breezy: "Breezy", jazzhr: "JazzHR", recruitee: "Recruitee", rippling: "Rippling",
+  taleo: "Taleo", successfactors: "SuccessFactors",
+};
+
+function atsName(source: string | null, externalId: string | null, applyUrl: string): string | null {
+  const target = source ? applyTarget({ source, externalId: externalId ?? "", applyUrl }) : null;
+  const key = target?.source ?? source;
+  return key ? (ATS_LABEL[key] ?? key) : null;
+}
 
 type Snapshot = { title?: string; companyName?: string; applyUrl?: string; sourceUrl?: string | null; locationRaw?: string | null };
 
@@ -39,6 +54,8 @@ const columns = {
   applyUrl: jobs.applyUrl,
   sourceUrl: jobs.sourceUrl,
   locationRaw: jobs.locationRaw,
+  jobSource: jobs.source,
+  jobExternalId: jobs.externalId,
 };
 
 function toRow(r: { [K in keyof typeof columns]: unknown }): AppliedRow {
@@ -52,6 +69,7 @@ function toRow(r: { [K in keyof typeof columns]: unknown }): AppliedRow {
     applyUrl: (r.applyUrl as string) ?? snap.applyUrl ?? "",
     sourceUrl: (r.sourceUrl as string | null) ?? snap.sourceUrl ?? null,
     locationRaw: (r.locationRaw as string | null) ?? snap.locationRaw ?? null,
+    ats: atsName(r.jobSource as string | null, r.jobExternalId as string | null, ((r.applyUrl as string) ?? snap.applyUrl ?? "") as string),
     missing: (r.missing as string[]) ?? [],
     hasProof: Boolean(r.hasProof),
     hasTailored: Boolean(r.hasTailored),

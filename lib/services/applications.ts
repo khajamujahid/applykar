@@ -16,6 +16,7 @@ const RANK: Record<ApplicationStatus, number> = {
   interview: 3,
   rejected: 4,
   withdrawn: 4,
+  skipped: 0,
 };
 
 export type ApplicationListItem = {

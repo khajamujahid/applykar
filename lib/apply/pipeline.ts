@@ -269,6 +269,18 @@ export async function processApplication(
     const appRow = (await getDb().select({ jobSnapshot: applications.jobSnapshot }).from(applications).where(eq(applications.id, app.id)).limit(1))[0];
     const asked = Boolean((appRow?.jobSnapshot as { submit?: boolean } | null)?.submit);
     let submit = (Boolean(settings?.autoApply) || asked) && process.env.APPLY_SUBMIT !== "0";
+    // Background auto-apply never leaves a job waiting on him: a captcha, a block or a question it can't answer
+    // (beyond the approved auto-agree consents) marks the job Skipped and the queue moves on. Jobs he queued himself
+    // still stop as Needs info so he can finish them.
+    const auto = Boolean(settings?.autoApply) && !asked;
+    const needsYou = async (message: string, fields: Parameters<typeof addEvent>[3] = {}): Promise<ApplicationStatus> => {
+      if (!auto) {
+        await addEvent(app.id, "needs_info", message, { ...fields, status: "needs_info" });
+        return "needs_info";
+      }
+      await addEvent(app.id, "skipped", `Skipped by background auto-apply: ${message.replace(/^Needs you:\s*/i, "")} It is not waiting on you.`, { ...fields, status: "skipped" });
+      return "skipped";
+    };
     if (submit && (await appliedToday()) >= (settings?.dailyLimit ?? 50)) {
       submit = false;
       await addEvent(app.id, "limit", "Daily apply limit reached; the form is filled and held for review instead of submitted");
@@ -277,11 +289,7 @@ export async function processApplication(
     const target = job ? applyTarget(job) : null;
     const source = target?.source ?? null;
     if (!job || !target || !source) {
-      await addEvent(app.id, "needs_info", "This career site is not supported for background apply yet. Open the original job link to apply.", {
-        status: "needs_info",
-        missing: ["Unsupported application site"],
-      });
-      return "needs_info";
+      return needsYou("This career site is not supported for background apply yet. Open the original job link to apply.", { missing: ["Unsupported application site"] });
     }
     // L-1: never point the server's Chromium at a private/internal address.
     if (!(await assertPublicUrl(target.url).then(() => true).catch(() => false))) {
@@ -354,7 +362,7 @@ export async function processApplication(
         return "applied";
       }
       if (result.status === "ready") {
-        await addEvent(app.id, "ready", `Form filled with your answers and tailored resume. Stopped before submit because Background auto-apply is off (${secs()}). Use Submit now.`, {
+        await addEvent(app.id, "ready", `Form filled with your answers and tailored resume. Stopped before submit because ${process.env.APPLY_SUBMIT === "0" ? "submitting is turned off on this server" : "Background auto-apply is off"} (${secs()}). Use Submit now.`, {
           ...common,
           status: "ready_for_review",
           missing: [],
@@ -362,33 +370,24 @@ export async function processApplication(
         return "ready_for_review";
       }
       if (isSiteBlocked(result.error, result.proofNote, result.missing, result.status)) {
-        await addEvent(app.id, "needs_info", `Needs you: blocked. The career site refused the automated browser (CloudFront/WAF). Open the original job link to apply (${secs()}).`, {
+        return needsYou(`Needs you: blocked. The career site refused the automated browser (CloudFront/WAF). Open the original job link to apply (${secs()}).`, {
           ...common,
-          status: "needs_info",
           missing: ["Needs you: blocked"],
           proofNote: result.proofNote ?? "Needs you: blocked. Open the original job link to apply. Applykar will not bypass it.",
         });
-        return "needs_info";
       }
       if (isHumanChallenge(result.error, result.proofNote, result.missing)) {
         const where = result.error?.match(/captcha (before submit|after Submit was clicked) \(([^)]*)\)/);
-        await addEvent(app.id, "needs_info", `Needs you: captcha${where ? ` (${where[1]}: ${where[2]})` : ""}. Open the job and finish it yourself. Applykar will not bypass it.`, {
+        return needsYou(`Needs you: captcha${where ? ` (${where[1]}: ${where[2]})` : ""}. Open the job and finish it yourself. Applykar will not bypass it.`, {
           ...common,
-          status: "needs_info",
           missing: [CAPTCHA_MISSING],
           proofNote: result.proofNote ?? "Needs you: captcha. Open the job and finish it yourself. Applykar will not bypass it.",
         });
-        return "needs_info";
       }
       if (result.status === "skipped" && result.missing.length) {
         const saved = await rememberQuestions(app.profileId, result.missing).catch(() => 0);
         if (saved) await addEvent(app.id, "saved_questions", `Added ${saved} new question${saved > 1 ? "s" : ""} to your saved answers (Profiles) to fill once`).catch(() => undefined);
-        await addEvent(app.id, "needs_info", `Needs ${result.missing.length} answer${result.missing.length > 1 ? "s" : ""} your resume can't answer`, {
-          ...common,
-          status: "needs_info",
-          missing: result.missing.slice(0, 20),
-        });
-        return "needs_info";
+        return needsYou(`Needs ${result.missing.length} answer${result.missing.length > 1 ? "s" : ""} your resume can't answer.`, { ...common, missing: result.missing.slice(0, 20) });
       }
       await addEvent(app.id, "failed", `${(result.error ?? "The form could not be completed").slice(0, 200)} (${secs()})`, { ...common, status: "failed", missing: result.missing.slice(0, 20) });
       return "failed";
@@ -458,6 +457,11 @@ export async function drainQueue(
   let runError: string | null = null;
   let browserBroken = false;
   await failStuckApplications().catch(() => undefined);
+  // Background auto-apply: top up the queue with new matches before working it (no-op when it is off).
+  if (!options.ids) {
+    const { autoQueue } = await import("@/lib/apply/auto-pick");
+    await autoQueue().catch((error: unknown) => console.error("autoQueue", error instanceof Error ? error.message : error));
+  }
   const ids = options.ids ? [...options.ids] : null;
   // One browser for all lanes; memoise the promise so parallel lanes never launch (and unpack) Chromium twice.
   let browserP: Promise<Browser> | null = null;
