@@ -506,7 +506,9 @@ export function detectUsScope(input: {
   description?: string | null;
 }): UsScope {
   const location = (input.location ?? "").trim();
-  const extras = [input.city, input.region].filter((part): part is string => Boolean(part && part.trim()) && !location.toLowerCase().includes(part.trim().toLowerCase()));
+  const extras = [input.city, input.region]
+    .map((part) => part?.trim() ?? "")
+    .filter((part) => part.length > 0 && !location.toLowerCase().includes(part.toLowerCase()));
   const rawPlace = decodeEntities([location || null, ...extras].filter(Boolean).join(", "));
   // Long HN comment bodies sometimes land in locationRaw; only the location-like prefix counts.
   const place = rawPlace.length > 200 ? rawPlace.slice(0, 200) : rawPlace;
