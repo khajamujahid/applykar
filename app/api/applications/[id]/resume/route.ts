@@ -19,6 +19,11 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   const name = `${[data.personalInformation?.firstName, data.personalInformation?.lastName].filter(Boolean).join("_") || "Resume"}_Resume.pdf`;
   const download = new URL(request.url).searchParams.get("download") === "1";
   return new Response(new Uint8Array(tailored.pdf), {
-    headers: { "content-type": "application/pdf", "content-disposition": `${download ? "attachment" : "inline"}; filename="${name}"`, "cache-control": "private, no-store" },
+    // I-3: ASCII-safe filename plus RFC 5987 UTF-8 name; quotes/newlines from resume data can't break the header.
+    headers: {
+      "content-type": "application/pdf",
+      "content-disposition": `${download ? "attachment" : "inline"}; filename="${name.replace(/[^A-Za-z0-9_.-]+/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+      "cache-control": "private, no-store",
+    },
   });
 }
