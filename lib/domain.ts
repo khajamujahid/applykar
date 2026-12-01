@@ -18,6 +18,7 @@ export const JOB_SOURCES = [
   "jobicy",
   "himalayas",
   "hnhiring",
+  "amazon",
 ] as const;
 
 export const BOARD_SOURCES = [

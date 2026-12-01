@@ -3,6 +3,7 @@ import { ashbyAdapter } from "@/lib/sources/ashby";
 import { greenhouseAdapter } from "@/lib/sources/greenhouse";
 import { leverAdapter } from "@/lib/sources/lever";
 import { optionalAdapters } from "@/lib/sources/optional";
+import { amazonAdapter } from "@/lib/sources/amazon";
 import { publicAdapters } from "@/lib/sources/public";
 import { smartrecruitersAdapter } from "@/lib/sources/smartrecruiters";
 import type { BoardAdapter, OptionalAdapter } from "@/lib/sources/types";
@@ -29,5 +30,5 @@ export function getBoardAdapter(source: BoardSource): BoardAdapter {
 }
 
 export function enabledOptionalAdapters(): OptionalAdapter[] {
-  return [...optionalAdapters, ...publicAdapters].filter((adapter) => adapter.enabled());
+  return [...optionalAdapters, ...publicAdapters, amazonAdapter].filter((adapter) => adapter.enabled());
 }

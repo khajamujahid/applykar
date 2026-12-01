@@ -338,5 +338,5 @@ export function isBoardSource(value: string): value is BoardSource {
 }
 
 export function isJobSource(value: string): value is JobSource {
-  return isBoardSource(value) || value === "adzuna" || value === "usajobs" || value === "jsearch" || value === "remoteok" || value === "jobicy" || value === "himalayas" || value === "hnhiring";
+  return isBoardSource(value) || value === "adzuna" || value === "usajobs" || value === "jsearch" || value === "remoteok" || value === "jobicy" || value === "himalayas" || value === "amazon" || value === "hnhiring";
 }

@@ -10,7 +10,7 @@ export interface BoardAdapter {
 }
 
 export interface OptionalAdapter {
-  source: Extract<JobSource, "adzuna" | "usajobs" | "jsearch" | "remoteok" | "jobicy" | "himalayas" | "hnhiring">;
+  source: Extract<JobSource, "adzuna" | "usajobs" | "jsearch" | "remoteok" | "jobicy" | "himalayas" | "hnhiring" | "amazon">;
   enabled(): boolean;
   fetchJobs(fetchImpl?: FetchLike): Promise<NormalizedJob[]>;
 }
