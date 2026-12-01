@@ -734,7 +734,7 @@ async function findSubmitButton(page: Page) {
       .catch(() => null);
     if (!info) continue;
     if (SUBMIT_TEXT.test(info.text)) return buttons.nth(i);
-    if (info.type === "submit" && typed === null && !/search|subscribe|sign in|log ?in/i.test(info.text)) typed = i;
+    if (info.type === "submit" && typed === null && !/search|subscribe|sign in|log ?in|allow|reject|accept|cookie/i.test(info.text)) typed = i;
   }
   return typed === null ? null : buttons.nth(typed);
 }
