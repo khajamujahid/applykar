@@ -151,6 +151,7 @@ export const jobs = pgTable(
     dedupeKey: text("dedupe_key").notNull(),
     duplicateOf: uuid("duplicate_of"),
     embedding: vector("embedding"),
+    titleRelevant: boolean("title_relevant").notNull().default(false),
     raw: jsonb("raw").$type<Record<string, unknown>>(),
   },
   (table) => [

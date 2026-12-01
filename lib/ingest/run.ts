@@ -6,7 +6,7 @@ import { getDb } from "@/lib/db/client";
 import { companies, ingestRuns, jobs } from "@/lib/db/schema";
 import { applyUrlKey, dedupeKey, markDuplicates } from "@/lib/dedupe";
 import { enrichJob } from "@/lib/enrich/rules";
-import { keepUsJob, withinRetainDays } from "@/lib/feed/relevance";
+import { isTitleRelevant, keepUsJob, withinRetainDays } from "@/lib/feed/relevance";
 import { maybeLlmEnrich } from "@/lib/enrich/llm";
 import { getAiProvider } from "@/lib/ai/provider";
 import { sha256 } from "@/lib/secret";
@@ -124,6 +124,7 @@ async function upsertNormalized(company: CompanyRow, slugPrefix: string, normali
       raw: { id: job.externalId },
       lastSeenAt: new Date(),
       staleAt: null,
+      titleRelevant: isTitleRelevant(job.title),
     });
   }
 
@@ -179,6 +180,7 @@ async function upsertNormalized(company: CompanyRow, slugPrefix: string, normali
           raw: sql`excluded.raw`,
           lastSeenAt: new Date(),
           staleAt: null,
+          titleRelevant: sql`excluded.title_relevant`,
         },
       });
   }

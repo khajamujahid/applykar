@@ -34,7 +34,7 @@ jobs:
           APP_ENCRYPTION_KEY: ${{ secrets.APP_ENCRYPTION_KEY }}
           ALLOWED_EMAILS: khajamujahiddin@gmail.com
           APPLY_SUBMIT: "1"
-          APPLY_CONCURRENCY: "2"
+          APPLY_CONCURRENCY: "4"
         run: |
           if [ -z "$DATABASE_URL" ]; then
             echo "DATABASE_URL is not set. Add the Neon pooled URL as an Actions secret named DATABASE_URL. This run will not submit until that secret exists."

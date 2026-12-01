@@ -16,7 +16,7 @@ import { enabledOptionalAdapters, getBoardAdapter } from "../lib/sources/registr
 import { NotFoundError } from "../lib/sources/http";
 import { enrichJob } from "../lib/enrich/rules";
 import { dedupeKey } from "../lib/dedupe";
-import { isTitleRelevant, keepUsJob } from "../lib/feed/relevance";
+import { isTitleRelevant, keepUsJob, titleRelevantPredicate } from "../lib/feed/relevance";
 import { employerSlug } from "../lib/sources/optional";
 import { sha256 } from "../lib/secret";
 import { extractBoards } from "../lib/discovery/extract";
@@ -149,10 +149,11 @@ async function upsert(company: Company, normalized: NormalizedJob[]): Promise<{ 
     const result = await pool.query<{ inserted: boolean }>(
       `INSERT INTO jobs (company_id, source, external_id, title, company_name, description_text, location_raw, city, region, country,
           workplace, seniority, us_scope, yoe_min, salary_min, salary_max, salary_currency, salary_interval, w2_only, c2c_friendly,
-          no_sponsorship, skill_tags, apply_url, source_url, posted_at, content_hash, dedupe_key, last_seen_at, stale_at)
+          no_sponsorship, skill_tags, apply_url, source_url, posted_at, content_hash, dedupe_key, last_seen_at, stale_at, title_relevant)
        SELECT company_id, source, external_id, title, company_name, description_text, location_raw, city, region, country,
           workplace, seniority, us_scope, yoe_min, salary_min, salary_max, salary_currency, salary_interval, w2_only, c2c_friendly,
-          no_sponsorship, skill_tags, apply_url, source_url, posted_at, content_hash, dedupe_key, now(), NULL
+          no_sponsorship, skill_tags, apply_url, source_url, posted_at, content_hash, dedupe_key, now(), NULL,
+          ${titleRelevantPredicate("title")}
        FROM json_populate_recordset(NULL::jobs, $1::json)
        ON CONFLICT (source, external_id) DO UPDATE SET
           title = CASE WHEN jobs.content_hash IS DISTINCT FROM excluded.content_hash OR jobs.stale_at IS NOT NULL THEN excluded.title ELSE jobs.title END,
@@ -169,7 +170,8 @@ async function upsert(company: Company, normalized: NormalizedJob[]): Promise<{ 
           posted_at = COALESCE(jobs.posted_at, excluded.posted_at, jobs.first_seen_at),
           content_hash = CASE WHEN jobs.content_hash IS DISTINCT FROM excluded.content_hash OR jobs.stale_at IS NOT NULL THEN excluded.content_hash ELSE jobs.content_hash END,
           dedupe_key = CASE WHEN jobs.content_hash IS DISTINCT FROM excluded.content_hash OR jobs.stale_at IS NOT NULL THEN excluded.dedupe_key ELSE jobs.dedupe_key END,
-          last_seen_at = now(), stale_at = NULL
+          last_seen_at = now(), stale_at = NULL,
+          title_relevant = ${titleRelevantPredicate("excluded.title")}
        RETURNING (xmax = 0) AS inserted`,
       [JSON.stringify(rows.slice(i, i + 500))],
     );

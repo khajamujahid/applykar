@@ -42,3 +42,13 @@ export function withinRetainDays(postedAt: Date | null, days = 7, now = Date.now
   if (!postedAt) return true;
   return now - postedAt.getTime() <= days * 86_400_000;
 }
+
+/** Postgres intern/co-op titles (POSIX), matching isTitleRelevant(). */
+export const TITLE_INTERN_POSTGRES = "\\y(intern|internship|co-?op)\\y";
+
+/** SQL boolean on a title column, matching isTitleRelevant(). */
+export function titleRelevantPredicate(column = "title"): string {
+  return `(${column} !~* '${TITLE_INTERN_POSTGRES}' AND (${column} !~* '${TITLE_NOISE_POSTGRES}' OR ${column} ~* '\\y(software|data|python|backend|machine[- ]learning)\\y') AND ${column} ~* '${TITLE_RELEVANT_POSTGRES}')`;
+}
+
+export const TITLE_RELEVANT_PREDICATE_SQL = titleRelevantPredicate("title");

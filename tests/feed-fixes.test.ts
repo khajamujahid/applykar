@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyUrlKey, dedupeKey, markDuplicates } from "@/lib/dedupe";
 import { detectUsScope, detectWorkplace, parseSalary } from "@/lib/enrich/rules";
-import { isTitleRelevant, keepUsJob } from "@/lib/feed/relevance";
+import { isTitleRelevant, keepUsJob, titleRelevantPredicate } from "@/lib/feed/relevance";
 import { salaryAdjustment, scoreJob } from "@/lib/fit/score";
 import { defaultProfile } from "@/lib/profile/defaults";
 import type { ProfileRecord, ScoredJob } from "@/lib/domain";
@@ -250,5 +250,12 @@ describe("public source parsers", () => {
     expect(parseHnComments([
       { objectID: "100", parent_id: "99", created_at: "2026-11-03T00:00:00Z", comment_text: "Are you still accepting applications?" },
     ], "50338728")).toHaveLength(0);
+  });
+
+  it("titleRelevantPredicate matches isTitleRelevant POSIX filters", () => {
+    const sql = titleRelevantPredicate("title");
+    expect(sql).toContain("!~* '\\y(intern|internship|co-?op)\\y'");
+    expect(sql).toContain("~* '\\y(software|developer|engineer");
+    expect(sql).not.toContain("description");
   });
 });

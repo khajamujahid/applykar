@@ -4,7 +4,6 @@ import { formatSalary } from "@/lib/domain";
 import { getDb } from "@/lib/db/client";
 import { applications, jobStates, jobs } from "@/lib/db/schema";
 import { jobTypeOf, matchesListing } from "@/lib/feed/listing";
-import { TITLE_NOISE_POSTGRES, TITLE_RELEVANT_POSTGRES } from "@/lib/feed/relevance";
 import { passesHardFilters, scoreJob } from "@/lib/fit/score";
 import { getProfile } from "@/lib/services/profiles";
 
@@ -126,11 +125,22 @@ function selection(profileId: string) {
     sourceUrl: jobs.sourceUrl,
     postedAt: jobs.postedAt,
     firstSeenAt: jobs.firstSeenAt,
-    descriptionText: jobs.descriptionText,
     saved: jobStates.saved,
     hidden: jobStates.hidden,
     applicationId: applications.id,
     applicationStatus: applications.status,
+  };
+}
+
+/** List cards: no description_text and no embedding similarity (those made Recommended seq-scan 4k wide rows). */
+function listSelection(profileId: string) {
+  return selection(profileId);
+}
+
+function detailSelection(profileId: string) {
+  return {
+    ...selection(profileId),
+    descriptionText: jobs.descriptionText,
     similarity: sql<number | null>`CASE WHEN ${jobs.embedding} IS NULL OR (SELECT embedding FROM profiles WHERE id = ${profileId}::uuid) IS NULL THEN NULL ELSE 1 - (${jobs.embedding} <=> (SELECT embedding FROM profiles WHERE id = ${profileId}::uuid)) END`,
   };
 }
@@ -169,46 +179,39 @@ export async function searchJobs(profileId: string, filters: JobFilters = {}, op
     const term = `%${filters.near.replace(/[%_]/g, "")}%`;
     jobWhere.push(sql`(${jobs.locationRaw} ILIKE ${term} OR ${jobs.city} ILIKE ${term} OR ${jobs.region} ILIKE ${term})`);
   }
-  if (!filters.savedOnly && filters.tab !== "liked" && filters.tab !== "applied") {
-    const since = new Date(Date.now() - windowHours(filters) * 3_600_000);
-    // Prefer the posted_at index; also include not-yet-backfilled rows whose first-seen is in the window.
-    jobWhere.push(sql`(${jobs.postedAt} >= ${since} OR (${jobs.postedAt} IS NULL AND ${jobs.firstSeenAt} >= ${since}))`);
-  }
   const tab = filters.tab ?? "recommended";
+  if (!filters.savedOnly && tab !== "liked" && tab !== "applied") {
+    const since = new Date(Date.now() - windowHours(filters) * 3_600_000);
+    // Recommended stays on jobs_relevant_posted_idx (posted_at >= since, no NULLS LAST / first_seen OR).
+    if (tab === "recommended" && !filters.q) {
+      jobWhere.push(sql`${jobs.postedAt} >= ${since}`);
+    } else {
+      jobWhere.push(sql`(${jobs.postedAt} >= ${since} OR (${jobs.postedAt} IS NULL AND ${jobs.firstSeenAt} >= ${since}))`);
+    }
+  }
   if (tab === "liked") stateWhere.push(eq(jobStates.saved, true));
   if (tab === "applied") stateWhere.push(inArray(applications.status, ["applied", "interview", "rejected"]));
   if (tab === "external") jobWhere.push(eq(jobs.source, "captured"));
   if (tab === "recommended" && !filters.q && !filters.savedOnly) {
-    const titlePatterns = profile.targetTitles
-      .map((title) => `%${title.replace(/[%_]/g, "").trim()}%`)
-      .filter((title) => title.length > 3);
-    const skills = profile.skills.map((skill) => skill.trim().toLowerCase()).filter(Boolean);
-    const titleMatch =
-      titlePatterns.length > 0
-        ? sql`${jobs.title} ILIKE ANY (ARRAY[${sql.join(titlePatterns.map((pattern) => sql`${pattern}`), sql`, `)}]::text[])`
-        : sql`false`;
-    const skillMatch = skills.length > 0 ? sql`${jobs.skillTags} && ARRAY[${sql.join(skills.map((s) => sql`${s}`), sql`, `)}]::text[]` : sql`false`;
-    jobWhere.push(sql`(
-      (${jobs.title} ~* ${TITLE_RELEVANT_POSTGRES} AND ${jobs.title} !~* ${TITLE_NOISE_POSTGRES})
-      OR ${titleMatch}
-      OR ${skillMatch}
-    )`);
+    // Precomputed at ingest (jobs_relevant_posted_idx). Avoid title regex / skill_tags in this SQL so the capped count can walk the index.
+    jobWhere.push(eq(jobs.titleRelevant, true));
   }
   const where = [...jobWhere, ...stateWhere];
   const db = getDb();
   const base = () =>
     db
-      .select(selection(profileId))
+      .select(listSelection(profileId))
       .from(jobs)
       .leftJoin(jobStates, and(eq(jobStates.jobId, jobs.id), eq(jobStates.profileId, profileId)))
       .leftJoin(applications, and(eq(applications.jobId, jobs.id), eq(applications.profileId, profileId)));
-  const fetchLimit = tab === "recommended" ? Math.max(4000, (filters.limit ?? 60) * 4) : Math.max(600, (filters.limit ?? 60) * 4);
+  const pageSize = Math.min(100, Math.max(50, filters.limit ?? 80));
+  const fetchLimit = tab === "recommended" ? pageSize : Math.max(200, pageSize * 2);
   const [rows, counts] = await Promise.all([
     base()
       .where(and(...where))
-      .orderBy(sql`${jobs.postedAt} DESC NULLS LAST`)
+      .orderBy(tab === "recommended" && !filters.q && !filters.savedOnly ? sql`${jobs.postedAt} DESC` : sql`${jobs.postedAt} DESC NULLS LAST`)
       .limit(fetchLimit),
-    countFeed(profileId, where, notHidden, seenSince, filters.savedOnly || tab === "liked" || tab === "applied"),
+    countFeed(profileId, where, notHidden, seenSince, filters.savedOnly || tab === "liked" || tab === "applied", tab === "recommended" && !filters.q && !filters.savedOnly),
   ]);
   const scored = rows
     .map((row) => toScored(row as JobRow, profile, false))
@@ -218,7 +221,7 @@ export async function searchJobs(profileId: string, filters: JobFilters = {}, op
         ? (b.postedAt ?? "").localeCompare(a.postedAt ?? "") || b.score - a.score
         : b.score - a.score || (b.postedAt ?? "").localeCompare(a.postedAt ?? ""),
     );
-  return { jobs: scored.slice(0, filters.limit ?? 60), total: counts.total, newSinceVisit: counts.fresh, totalCapped: counts.capped };
+  return { jobs: scored.slice(0, pageSize), total: counts.total, newSinceVisit: counts.fresh, totalCapped: counts.capped };
 }
 
 /**
@@ -232,6 +235,7 @@ async function countFeed(
   notHidden: SQL | undefined,
   seenSince: Date | null,
   needsJoins: boolean | undefined,
+  indexOrdered = false,
 ): Promise<{ total: number; fresh: number; capped: boolean }> {
   const db = getDb();
   const fresh = seenSince ? sql<number>`count(*) FILTER (WHERE ${jobs.firstSeenAt} > ${seenSince})::int` : sql<number>`0`;
@@ -250,7 +254,7 @@ async function countFeed(
     .select({ firstSeenAt: jobs.firstSeenAt })
     .from(jobs)
     .where(and(...jobOnly, hidden))
-    .orderBy(sql`${jobs.postedAt} DESC NULLS LAST`)
+    .orderBy(indexOrdered ? sql`${jobs.postedAt} DESC` : sql`${jobs.postedAt} DESC NULLS LAST`)
     .limit(FEED_COUNT_CAP + 1)
     .as("capped");
   const freshCapped = seenSince ? sql<number>`count(*) FILTER (WHERE ${capped.firstSeenAt} > ${seenSince})::int` : sql<number>`0`;
@@ -263,7 +267,7 @@ export async function getJob(profileId: string, jobId: string): Promise<ScoredJo
   const profile = await getProfile(profileId);
   if (!profile) return null;
   const rows = await getDb()
-    .select(selection(profileId))
+    .select(detailSelection(profileId))
     .from(jobs)
     .leftJoin(jobStates, and(eq(jobStates.jobId, jobs.id), eq(jobStates.profileId, profileId)))
     .leftJoin(applications, and(eq(applications.jobId, jobs.id), eq(applications.profileId, profileId)))
