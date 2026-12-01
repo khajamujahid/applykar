@@ -91,3 +91,21 @@ describe("ATS phase 2 answers", () => {
     expect(p.needsYou?.[0]?.reason).toBe("legal certification you must make yourself");
   });
 });
+
+describe("answer rules (re-test round 2)", () => {
+  const vevraa = "If you believe you belong to any of the categories of protected veterans listed below, please indicate by making the appropriate selection. As a government contractor subject to the Vietnam Era Veterans' Readjustment Assistance Act (VEVRAA), we request this information in order to measure the effectiveness of our outreach.";
+  it("R2-B1: VEVRAA self-ID is not read as an ACT score; uses the saved decline", () => {
+    expect(ans(vevraa)).toBeNull();
+    const p = planForm([{ id: "1", label: vevraa, required: true, kind: "text", options: [] } as FormQuestion], [
+      { key: "eeo_veteran", question: "Veteran status", answer: "Prefer not to say" },
+    ]);
+    expect(p.answers[0]?.value).toBe("Prefer not to say");
+    expect(ans("What was your ACT score?")).toEqual({ value: "N/A" });
+    expect(ans("Please list your sat score")).toEqual({ value: "N/A" });
+  });
+  it("R2-B2: the referring employee's name is a name field, not No", () => {
+    expect(ans("If you heard about us through a referral, please state the Brex employee's name.")).toEqual({ value: "N/A" });
+    expect(plan("If you heard about us through a referral, please state the Brex employee's name.").answers[0]?.value).toBe("N/A");
+    expect(ans("Were you referred by a current employee?", ["Yes", "No"])).toEqual({ value: "No" });
+  });
+});

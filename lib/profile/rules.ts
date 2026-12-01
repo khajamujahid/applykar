@@ -47,7 +47,8 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
 
   // B20: GPA is not on his resume; never put a degree name in a GPA box.
   // GPA / test scores are not on his resume: N/A (never a degree name).
-  if (/\bgpa\b|grade point|\b(sat|act|gre|gmat|lsat|mcat)\b( score)?/i.test(q) && !/\bsaturday\b/i.test(q)) {
+  // Test acronyms only in caps ("Act" in VEVRAA / ADA text is not the ACT), or lowercase with "score".
+  if ((/\bgpa\b|grade point|\b(sat|act|gre|gmat|lsat|mcat) scores?\b/i.test(q) || /\b(SAT|ACT|GRE|GMAT|LSAT|MCAT)\b/.test(q)) && !/\bsaturday\b|veteran|vevraa|disabilit/i.test(q)) {
     return opts.length ? (opts.find((o) => /^(n\/?a|not applicable|none)\b/i.test(o)) ? { value: opts.find((o) => /^(n\/?a|not applicable|none)\b/i.test(o))! } : null) : { value: "N/A" };
   }
   // Employment history with the hiring company (SpaceX-style widget) -> none.
@@ -55,6 +56,8 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   // #13: never terminated / asked to resign.
   if (/terminated|asked to resign|discharged|dismissed from|fired from/i.test(q)) return { value: opts.length ? (firstNo(opts) ?? "No") : "No" };
   // #14 / #21: employee referral -> No.
+  // "…please state the employee's name": a name field, not a yes/no -> N/A.
+  if (!opts.length && /referr(ed|al)\b/i.test(q) && /\bname\b|who referred/i.test(q) && !/how did you|source/i.test(q)) return { value: "N/A" };
   if (/referr(ed|al)\b/i.test(q) && /employee|by (a|an|any)\b|current|staff|someone/i.test(q) && !/how did you|source/i.test(q)) return { value: opts.length ? (firstNo(opts) ?? "No") : "No" };
   // #15: visa type follow-up -> N/A (permanent resident).
   if (/visa type|type of visa/i.test(q)) return { value: opts.length ? (opts.find((o) => /^(n\/?a|not applicable|none)\b|permanent resident|green card/i.test(o)) ?? "N/A") : "N/A" };
