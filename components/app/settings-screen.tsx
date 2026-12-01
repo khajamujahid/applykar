@@ -61,10 +61,10 @@ export function SettingsScreen({ email, settings, mcp, ai, answers }: { email: s
             <Row label="Background auto-apply" hint="When on, Applykar submits applications. When off, it fills each form and stops before submit.">
               <OnOff checked={s.autoApply} onChange={(v) => save({ autoApply: v })} />
             </Row>
-            <Row label="Daily apply limit">
+            <Row label="Daily apply limit" stack>
               <Slider value={s.dailyLimit} min={1} max={100} onChange={(v) => setS((x) => ({ ...x, dailyLimit: v }))} onCommit={(v) => save({ dailyLimit: v })} />
             </Row>
-            <Row label="Apply batch size">
+            <Row label="Apply batch size" stack>
               <Slider value={s.batchSize} min={1} max={50} onChange={(v) => setS((x) => ({ ...x, batchSize: v }))} onCommit={(v) => save({ batchSize: v })} />
             </Row>
             <Row label="Skip W2-only roles">
@@ -185,10 +185,10 @@ function Card({ id, title, children }: { id: string; title: string; children: Re
   );
 }
 
-function Row({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+function Row({ label, hint, children, stack }: { label: string; hint?: string; children: React.ReactNode; stack?: boolean }) {
   return (
-    <div className="flex items-center justify-between gap-4 py-2 text-[13.5px]">
-      <div>
+    <div className={`flex py-2 text-[13.5px] ${stack ? "flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4" : "items-center justify-between gap-4"}`}>
+      <div className="min-w-0">
         <p>{label}</p>
         {hint ? <p className="text-[11.5px] text-muted-foreground">{hint}</p> : null}
       </div>
@@ -215,7 +215,7 @@ function OnOff({ checked, onChange }: { checked: boolean; onChange: (v: boolean)
 function Slider({ value, min, max, onChange, onCommit }: { value: number; min: number; max: number; onChange: (v: number) => void; onCommit: (v: number) => void }) {
   const pct = ((value - min) / (max - min)) * 100;
   return (
-    <div className="flex items-center gap-4">
+    <div className="flex min-w-0 w-full items-center gap-3 sm:w-auto">
       <input
         type="range"
         min={min}
@@ -225,7 +225,7 @@ function Slider({ value, min, max, onChange, onCommit }: { value: number; min: n
         onMouseUp={(e) => onCommit(Number((e.target as HTMLInputElement).value))}
         onTouchEnd={(e) => onCommit(Number((e.target as HTMLInputElement).value))}
         onKeyUp={(e) => onCommit(Number((e.target as HTMLInputElement).value))}
-        className="h-1.5 w-[220px] cursor-pointer appearance-none rounded-full accent-[#4a3bd4]"
+        className="h-1.5 min-w-0 w-full flex-1 cursor-pointer appearance-none rounded-full accent-[#4a3bd4] sm:w-[220px] sm:flex-none"
         style={{ background: `linear-gradient(to right, #4a3bd4 ${pct}%, #e3e1ee ${pct}%)` }}
       />
       <input
@@ -235,7 +235,7 @@ function Slider({ value, min, max, onChange, onCommit }: { value: number; min: n
         max={max}
         onChange={(e) => onChange(Number(e.target.value))}
         onBlur={(e) => onCommit(Number(e.target.value))}
-        className="h-9 w-[52px] rounded-lg border border-input text-center text-[13px]"
+        className="h-9 w-[52px] shrink-0 rounded-lg border border-input text-center text-[13px]"
       />
     </div>
   );
