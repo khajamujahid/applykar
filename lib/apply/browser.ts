@@ -128,7 +128,7 @@ export async function readQuestions(page: Page, _source: ApplySource): Promise<F
   );
 }
 
-const PLACEHOLDER_RE = /^(select|select one|select an option|select\.\.\.|choose|choose one|choose an option|please select|search|--+)$/i;
+const PLACEHOLDER_RE = /^(select|select one|select an option|select\.\.\.|choose|choose one|choose an option|please select|search|start typing\.*|type here\.*|--+)$/i;
 
 /** Open a custom dropdown, read its option texts, and close it again. */
 async function customOptions(page: Page, control: ReturnType<Page["locator"]>): Promise<string[]> {
@@ -577,6 +577,20 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   const ordered = [...plan.answers.filter((a) => isCountry(a.label)), ...plan.answers.filter((a) => !isCountry(a.label))];
   for (const answer of ordered) {
     mark(`answer ${answer.kind} ${answer.label.slice(0, 30)}`);
+    if (answer.kind === "choice" && answer.id.startsWith('[data-applykar-q="y')) {
+      // Yes/No button group (Ashby): click the matching button and check it reports pressed.
+      const buttons = page.locator(`${answer.id} > button[aria-pressed]`);
+      const n = await buttons.count().catch(() => 0);
+      for (let i = 0; i < n; i += 1) {
+        const b = buttons.nth(i);
+        const t = ((await b.innerText().catch(() => "")) || "").replace(/\s+/g, " ").trim();
+        if (t.toLowerCase() !== answer.value.toLowerCase()) continue;
+        if ((await b.getAttribute("aria-pressed").catch(() => null)) !== "true") await b.click({ timeout: 5_000 }).catch(() => b.click({ force: true, timeout: 3_000 }).catch(() => undefined));
+        break;
+      }
+      await snap();
+      continue;
+    }
     if (answer.kind === "choice" && answer.id.startsWith('[data-applykar-q="r')) {
       // ARIA radio group without native inputs (Rippling "Strong No / No / Yes / Strong Yes").
       const radios = page.locator(`${answer.id} [role='radio']`);
@@ -664,7 +678,9 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   // Count only what the page really shows: hidden or unfillable text fields are not "filled".
   const filled: { question: string; answer: string }[] = [];
   for (const answer of plan.answers) {
-    if (answer.kind === "choice" && answer.id.startsWith('[data-applykar-q="r')) {
+    if (answer.kind === "choice" && answer.id.startsWith('[data-applykar-q="y')) {
+      if ((await page.locator(`${answer.id} > button[aria-pressed='true']`).count().catch(() => 0)) === 0) continue;
+    } else if (answer.kind === "choice" && answer.id.startsWith('[data-applykar-q="r')) {
       if ((await page.locator(`${answer.id} [role='radio'][aria-checked='true']`).count().catch(() => 0)) === 0) continue;
     } else if (answer.kind !== "choice" && (await isDropdown(page, answer.id))) {
       // Only what the dropdown really shows (#56: the log said "Prefer not to say" while the site showed another value).
