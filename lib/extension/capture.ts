@@ -1,3 +1,4 @@
+import { isSafeUrlSyntax } from "@/lib/url-safety";
 import { and, eq } from "drizzle-orm";
 import { dedupeKey } from "@/lib/dedupe";
 import { enrichJob } from "@/lib/enrich/rules";
@@ -20,6 +21,7 @@ export async function captureJob(profileId: string, input: CapturedJobInput) {
   const companyName = input.company.trim();
   const url = input.url.trim();
   if (!title || !companyName || !url) throw new Error("Title, company, and URL are required.");
+  if (!isSafeUrlSyntax(url)) throw new Error("The job URL must be a public http(s) address.");
   const description = (input.description ?? "").trim();
   const location = input.location?.trim() || null;
   const enriched = enrichJob({

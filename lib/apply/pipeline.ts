@@ -1,3 +1,4 @@
+import { assertPublicUrl } from "@/lib/url-safety";
 /**
  * Background apply pipeline (Tsenta-style): queue -> tailor resume to the JD -> open the ATS form -> fill saved answers +
  * upload the tailored PDF -> submit only when Background auto-apply is ON (otherwise stop before submit) -> proof.
@@ -260,6 +261,11 @@ export async function processApplication(
         missing: ["Unsupported application site"],
       });
       return "needs_info";
+    }
+    // L-1: never point the server's Chromium at a private/internal address.
+    if (!(await assertPublicUrl(target.url).then(() => true).catch(() => false))) {
+      await addEvent(app.id, "failed", "The application link is not a public web address, so Applykar will not open it.", { status: "failed", missing: ["Blocked non-public URL"] });
+      return "failed";
     }
     const email = ownerEmail(settings?.email);
     const [profile, answers] = await Promise.all([getProfile(app.profileId, email), getAnswers(app.profileId)]);

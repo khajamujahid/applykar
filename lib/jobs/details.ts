@@ -1,3 +1,4 @@
+import { safeFetch } from "@/lib/url-safety";
 /**
  * Full job descriptions, fetched on demand from the source ATS (the feed keeps a 500-char excerpt to stay inside the
  * free database). Results are cached in job_details. Output is plain text with "• " list items and heading lines.
@@ -40,7 +41,7 @@ export function htmlToText(html: string): string {
 }
 
 async function get(url: string, accept = "application/json"): Promise<Response> {
-  return fetch(url, { headers: { accept, "user-agent": USER_AGENT }, signal: AbortSignal.timeout(15_000), redirect: "follow" });
+  return safeFetch(url, { headers: { accept, "user-agent": USER_AGENT }, signal: AbortSignal.timeout(15_000) });
 }
 async function json(url: string): Promise<Record<string, unknown> | null> {
   const r = await get(url);
