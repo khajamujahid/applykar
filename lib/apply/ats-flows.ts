@@ -375,18 +375,6 @@ async function typeWorkdayDate(group: Locator, id: string, when: { month: string
   }
   const month = box.locator("[data-automation-id='dateSectionMonth-input']").first();
   const year = box.locator("[data-automation-id='dateSectionYear-input']").first();
-  if ((await month.count()) === 0) {
-    const combined = box.locator("input:not([type='hidden']):not([type='checkbox'])").first();
-    if ((await combined.count()) > 0) {
-      const shown = ((await combined.inputValue().catch(() => "")) || "").trim();
-      if (shown && shown !== "MM/YYYY" && !/^m+\/?y+$/i.test(shown)) return;
-      await combined.click({ force: true }).catch(() => undefined);
-      await combined.fill("").catch(() => undefined);
-      await combined.type(`${when.month}/${when.year}`, { delay: 60 }).catch(() => undefined);
-      await combined.press("Tab").catch(() => undefined);
-      return;
-    }
-  }
   // Clear whatever Workday prefilled before typing, then check the segment and retry once.
   const typeSegment = async (seg: Locator, value: string) => {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -399,10 +387,20 @@ async function typeWorkdayDate(group: Locator, id: string, when: { month: string
       if (!now || Number(now) === Number(value)) return;
     }
   };
+  // Segmented month/year first. Never type "MM/YYYY" into a year-only box (education "To" then fails 1900-2100).
   if ((await month.count()) > 0) await typeSegment(month, when.month);
   if ((await year.count()) > 0) return typeSegment(year, when.year);
-  // Year-only boxes (education "first/last year attended").
-  await typeSegment(box.locator("input").first(), when.year);
+  const combined = box.locator("input:not([type='hidden']):not([type='checkbox'])").first();
+  if ((await combined.count()) === 0) return;
+  const meta = `${(await combined.getAttribute("placeholder").catch(() => "")) || ""} ${(await combined.getAttribute("aria-label").catch(() => "")) || ""} ${current}`;
+  const shown = ((await combined.inputValue().catch(() => "")) || "").trim();
+  const yearOnly = /first year|last year|year attended|dateSectionYear|^yyyy$/i.test(meta) || !/MM\s*\/\s*YYYY|month/i.test(meta);
+  if (shown && shown !== "MM/YYYY" && !/^m+\/?y+$/i.test(shown) && (yearOnly ? shown === when.year : shown.includes(when.year))) return;
+  if (yearOnly) return typeSegment(combined, when.year);
+  await combined.click({ force: true }).catch(() => undefined);
+  await combined.fill("").catch(() => undefined);
+  await combined.type(`${when.month}/${when.year}`, { delay: 60 }).catch(() => undefined);
+  await combined.press("Tab").catch(() => undefined);
 }
 
 async function fillGroupText(group: Locator, id: string, value: string | undefined) {
@@ -550,8 +548,16 @@ async function fillWorkdayHistory(page: Page, request: ApplyRequest) {
       }
       const first = monthYear(edu.startDate);
       const last = monthYear(edu.endDate);
-      if (first) await typeWorkdayDate(group, "firstYearAttended", first);
-      if (last) await typeWorkdayDate(group, "lastYearAttended", last);
+      if (first) {
+        await typeWorkdayDate(group, "firstYearAttended", first);
+        await typeWorkdayDate(group, "startDate", first);
+        await typeWorkdayDate(group, "fromDate", first);
+      }
+      if (last) {
+        await typeWorkdayDate(group, "lastYearAttended", last);
+        await typeWorkdayDate(group, "endDate", last);
+        await typeWorkdayDate(group, "toDate", last);
+      }
     }
   }
 }
