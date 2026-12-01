@@ -723,7 +723,8 @@ const SUBMIT_TEXT = /^(submit( your)?( application)?|send( application)?|apply( 
 
 /** The visible submit control: a text-matched button first, else a visible type=submit. */
 async function findSubmitButton(page: Page) {
-  const buttons = page.locator("button:visible, input[type='submit']:visible, [role='button']:visible");
+  // JazzHR's submit is <a class="btn" id="resumator-submit-resume">Submit Application</a>.
+  const buttons = page.locator("button:visible, input[type='submit']:visible, [role='button']:visible, a.btn:visible, a[id*='submit' i]:visible, a[class*='button' i]:visible");
   const count = Math.min(await buttons.count(), 80);
   let typed: number | null = null;
   for (let i = count - 1; i >= 0; i -= 1) {
