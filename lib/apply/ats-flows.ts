@@ -36,7 +36,7 @@ async function dismissWorkdayNotices(page: Page) {
       await page.waitForTimeout(400);
     }
   }
-  const named = page.getByRole("button", { name: /^(accept all|accept cookies|accept all cookies|accept|agree|i agree|got it|allow all|ok|close)$/i }).first();
+  const named = page.getByRole("button", { name: /accept all cookies|accept cookies|accept all|^accept$|^agree$|^i agree$|^got it$|^allow all$|^ok$|^close$|^decline$/i }).first();
   if (await named.isVisible().catch(() => false)) await named.click({ force: true }).catch(() => undefined);
 }
 
@@ -696,7 +696,9 @@ export async function applyWorkday(page: Page, request: ApplyRequest): Promise<A
     const closed = /doesn'?t exist|no longer (available|accepting|open)|job (posting )?(is )?(closed|filled|removed)|page not found/i.test(text);
     return { status: "failed", missing: [], proofNote: null, screenshotPath: null, error: closed ? "This job posting is closed or was removed by the employer." : "The Workday page has no Apply button (the posting may be closed). Open the original job link." };
   }
-  await apply.click();
+  // Cookie banners (Interpublic/Omnicom) can intercept a normal click even after the Apply button is visible.
+  await dismissWorkdayNotices(page).catch(() => undefined);
+  await apply.click({ force: true });
   await dismissWorkdayNotices(page).catch(() => undefined);
   const manual = page.locator("[data-automation-id='applyManually']").first();
   if (await manual.isVisible({ timeout: 8000 }).catch(() => false)) await manual.click();

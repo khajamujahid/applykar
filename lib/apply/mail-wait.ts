@@ -36,10 +36,19 @@ export function mailWaiter(profileId: string, since: Date, attempts = Number(pro
     return null;
   }
   const files = fileMailWaiter();
+  const canQueryInbox = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(profileId);
+  const lookup = async <T,>(fn: () => Promise<T | null>): Promise<T | null> => {
+    if (!canQueryInbox) return null;
+    try {
+      return await fn();
+    } catch {
+      return null;
+    }
+  };
   return {
     getCode: async (employer: string) =>
-      (files ? await files.getCode(employer) : null) ?? (await poll(() => getLatestCode(profileId, employer, after)))?.code ?? null,
+      (files ? await files.getCode(employer) : null) ?? (await poll(() => lookup(() => getLatestCode(profileId, employer, after))))?.code ?? null,
     getLink: async (employer: string) =>
-      (files ? await files.getLink(employer) : null) ?? (await poll(() => getVerifyLink(profileId, employer, after)))?.url ?? null,
+      (files ? await files.getLink(employer) : null) ?? (await poll(() => lookup(() => getVerifyLink(profileId, employer, after))))?.url ?? null,
   };
 }
