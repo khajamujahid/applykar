@@ -204,10 +204,10 @@ function OnOff({ checked, onChange }: { checked: boolean; onChange: (v: boolean)
       role="switch"
       aria-checked={checked}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-7 w-[50px] shrink-0 items-center rounded-full transition ${checked ? "bg-[#2f2496]" : "bg-[#d9d7e6]"}`}
+      className={`relative inline-flex h-8 w-[58px] shrink-0 items-center rounded-full transition ${checked ? "bg-[#2f2496]" : "bg-[#d9d7e6]"}`}
     >
-      <span className={`absolute text-[10px] font-semibold text-white ${checked ? "left-2" : "right-2"}`}>{checked ? "ON" : "OFF"}</span>
-      <span className={`absolute size-[22px] rounded-full bg-white shadow transition-all ${checked ? "left-[25px]" : "left-[3px]"}`} />
+      <span className={`absolute text-[12px] font-semibold text-white ${checked ? "left-2" : "right-2"}`}>{checked ? "ON" : "OFF"}</span>
+      <span className={`absolute size-6 rounded-full bg-white shadow transition-all ${checked ? "left-[30px]" : "left-[3px]"}`} />
     </button>
   );
 }

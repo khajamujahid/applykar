@@ -66,7 +66,7 @@ export function LiveRefresh({ everyMs = 3000 }: { everyMs?: number }) {
 }
 
 /** Submit a filled application now (or retry a failed one); shows Submitting right away. */
-export function SubmitNowButton({ id, label = "Submit now" }: { id: string; label?: string }) {
+export function SubmitNowButton({ id, label = "Submit now", className = "" }: { id: string; label?: string; className?: string }) {
   const [pending, start] = useTransition();
   const router = useRouter();
   return (
@@ -79,7 +79,7 @@ export function SubmitNowButton({ id, label = "Submit now" }: { id: string; labe
           router.refresh();
         })
       }
-      className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-2.5 text-[12px] font-medium text-white disabled:opacity-70"
+      className={`inline-flex h-11 items-center gap-1.5 rounded-md bg-primary px-3 text-[13px] font-medium text-white disabled:opacity-70 md:h-7 md:px-2.5 md:text-[12px] ${className}`}
     >
       {pending ? <Loader2 className="size-3.5 animate-spin" /> : null}
       {pending ? "Submitting…" : label}

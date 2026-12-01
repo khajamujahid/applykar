@@ -91,8 +91,8 @@ export function OpenFinishLink({ href, compact = false }: { href: string; compac
       rel="noreferrer"
       className={
         compact
-          ? "inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#2f2496] hover:underline"
-          : "inline-flex h-9 items-center gap-2 rounded-lg bg-[#2f2496] px-3.5 text-[13px] font-medium text-white hover:bg-[#251c78]"
+          ? "inline-flex min-h-11 items-center gap-1.5 py-1 text-[12.5px] font-medium text-[#2f2496] hover:underline md:min-h-0 md:py-0"
+          : "inline-flex h-11 items-center gap-2 rounded-lg bg-[#2f2496] px-3.5 text-[13px] font-medium text-white hover:bg-[#251c78] md:h-9"
       }
     >
       <ExternalLink className={compact ? "size-3.5" : "size-4"} />

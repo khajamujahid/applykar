@@ -42,7 +42,7 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
   };
   return (
     <div className="scroll-thin h-full overflow-y-auto bg-white">
-      <div className="mx-auto max-w-[1180px] px-6 py-6">
+      <div className="mx-auto max-w-[1180px] px-4 py-6 sm:px-6">
         {active ? <LiveRefresh /> : null}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-[24px] font-semibold tracking-tight">Applications</h1>
@@ -56,18 +56,64 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
             </div>
           ))}
         </div>
-        <nav className="mt-6 flex gap-1 border-b border-border">
+        <nav className="mt-6 flex gap-1 overflow-x-auto border-b border-border">
           {TABS.map((t) => (
             <Link
               key={t.key}
               href={tabHref(t.key)}
-              className={`-mb-px border-b-2 px-3 py-2 text-[13.5px] ${t.key === tab.key ? "border-primary font-medium text-[#2f2496]" : "border-transparent text-[#3f3e55] hover:text-foreground"}`}
+              className={`-mb-px shrink-0 border-b-2 px-3 py-2.5 text-[13.5px] ${t.key === tab.key ? "border-primary font-medium text-[#2f2496]" : "border-transparent text-[#3f3e55] hover:text-foreground"}`}
             >
               {t.label}
             </Link>
           ))}
         </nav>
-        <div className="mt-4 overflow-hidden rounded-xl border border-border">
+        <ul className="mt-4 space-y-3 md:hidden">
+          {visible.length === 0 ? (
+            <li className="rounded-xl border border-border px-4 py-12 text-center text-muted-foreground">
+              {q.trim() ? `No applications match "${q.trim()}".` : "Nothing here yet. Press Apply on any job and it shows up here with its status."}
+            </li>
+          ) : null}
+          {visible.map((r) => (
+            <li key={r.id} className="rounded-xl border border-border bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <Link href={`/applications/${r.id}`} className="flex items-start gap-3">
+                <CompanyLogo name={r.companyName} size={40} />
+                <div className="min-w-0 flex-1">
+                  <p className="text-[14.5px] font-semibold leading-snug [overflow-wrap:anywhere]">{r.title}</p>
+                  <p className="mt-0.5 text-[12.5px] text-[#3f3e55] [overflow-wrap:anywhere]">{r.companyName}</p>
+                  <p className="mt-1 text-[12px] text-[#2b2a3d]">{timeAgo(r.appliedAt ?? r.createdAt)}</p>
+                </div>
+              </Link>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <StatusPill status={r.status} missing={r.missing} />
+                {needsCaptchaLabel(r.missing) ? (
+                  <OpenFinishLink href={r.sourceUrl || r.applyUrl} />
+                ) : r.status === "needs_info" && r.missing.length ? (
+                  <Link href={`/applications/${r.id}?tab=details`} className="inline-flex min-h-11 items-center text-[13px] font-medium text-[#2f2496] hover:underline">
+                    Answer {r.missing.length} question{r.missing.length > 1 ? "s" : ""}
+                  </Link>
+                ) : null}
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                {r.status === "ready_for_review" || r.status === "failed" ? <SubmitNowButton id={r.id} label={r.status === "failed" ? "Retry" : "Submit now"} /> : null}
+                {r.hasTailored ? (
+                  <Link href={`/applications/${r.id}?tab=resume`} className="inline-flex min-h-11 items-center text-[13px] font-medium text-[#2f2496] hover:underline">
+                    Tailored resume
+                  </Link>
+                ) : (
+                  <span className="inline-flex min-h-11 items-center text-[12.5px] text-muted-foreground">{r.status === "queued" || r.status === "applying" ? "Tailoring…" : "—"}</span>
+                )}
+                {needsCaptchaLabel(r.missing) ? (
+                  <OpenFinishLink href={r.sourceUrl || r.applyUrl} compact />
+                ) : (
+                  <a href={r.sourceUrl || r.applyUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-1.5 text-[13px] font-medium text-[#2f2496] hover:underline">
+                    <ExternalLink className="size-3.5" /> Original job link
+                  </a>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+        <div className="mt-4 hidden overflow-hidden rounded-xl border border-border md:block">
           <table className="w-full text-[13px]">
             <thead className="bg-[#fbfbfd] text-left text-[12.5px] text-[#3f3e55]">
               <tr className="border-b border-border">

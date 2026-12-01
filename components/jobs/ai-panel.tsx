@@ -4,6 +4,7 @@ import { clockTime } from "@/lib/time";
 import { useEffect, useRef, useState } from "react";
 import { CheckCheck, Loader2, MoreHorizontal, SendHorizontal, Sparkles } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 
 export type ChatMessageView = { role: string; content: string; createdAt: string; jobs?: { id: string; title: string; companyName: string; score: number }[]; navigate?: string };
 
@@ -56,8 +57,9 @@ export function AiPanel({
     }
   }
 
-  return (
-    <aside className="hidden w-[292px] shrink-0 flex-col border-r border-border bg-white lg:flex">
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const renderBody = () => (
+    <>
       <div className="flex items-center justify-between px-4 pb-2 pt-4">
         <div className="flex items-center gap-2 text-[15px] font-semibold">
           <Sparkles className="size-[18px] fill-[#4a3bd4] text-[#4a3bd4]" /> Applykar AI
@@ -141,7 +143,27 @@ export function AiPanel({
         </button>
       </form>
       {engine && engine.startsWith("rules") ? <p className="-mt-1 px-4 pb-2 text-[10.5px] text-muted-foreground">Smart rules mode · {engine.replace(/^rules \(?/, "").replace(/\)$/, "") || "AI off"}</p> : null}
-    </aside>
+    </>
+  );
+
+  return (
+    <>
+      <aside className="hidden w-[292px] shrink-0 flex-col border-r border-border bg-white lg:flex">{renderBody()}</aside>
+      <button
+        type="button"
+        onClick={() => setSheetOpen(true)}
+        aria-label="Open Applykar AI chat"
+        className="fixed bottom-4 right-4 z-30 grid size-14 place-items-center rounded-full bg-primary text-white shadow-[0_6px_20px_rgba(74,59,212,0.35)] hover:bg-[#3d2fc0] lg:hidden"
+      >
+        <Sparkles className="size-6 fill-white" />
+      </button>
+      <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
+        <SheetContent side="bottom" showCloseButton className="h-[min(92vh,760px)] gap-0 p-0 lg:hidden">
+          <SheetTitle className="sr-only">Applykar AI</SheetTitle>
+          <div className="flex h-full min-h-0 flex-col bg-white">{renderBody()}</div>
+        </SheetContent>
+      </Sheet>
+    </>
   );
 }
 
