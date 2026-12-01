@@ -19,12 +19,16 @@ export function clientIp(request: Request): string {
 
 export async function hit(key: string, limit: number, windowSec: number): Promise<{ ok: boolean; remaining: number; retryAfter: number }> {
   try {
-    const rows = await getDb().execute(sql`
+    // Never let a slow or waking database stall the request: give up after 3s and fail open.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("rate limit timeout")), 3_000); });
+    const query = getDb().execute(sql`
       INSERT INTO rate_limits (key, window_start, count) VALUES (${key}, now(), 1)
       ON CONFLICT (key) DO UPDATE SET
         count = CASE WHEN rate_limits.window_start < now() - make_interval(secs => ${windowSec}) THEN 1 ELSE rate_limits.count + 1 END,
         window_start = CASE WHEN rate_limits.window_start < now() - make_interval(secs => ${windowSec}) THEN now() ELSE rate_limits.window_start END
       RETURNING count, ceil(extract(epoch FROM (window_start + make_interval(secs => ${windowSec}) - now())))::int AS retry`);
+    const rows = await Promise.race([query, timeout]).finally(() => clearTimeout(timer));
     const row = (Array.isArray(rows) ? rows[0] : (rows as { rows: unknown[] }).rows[0]) as { count: number; retry: number } | undefined;
     const count = Number(row?.count ?? 0);
     return { ok: count <= limit, remaining: Math.max(0, limit - count), retryAfter: Math.max(1, Number(row?.retry ?? windowSec)) };
