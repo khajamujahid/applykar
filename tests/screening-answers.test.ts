@@ -227,3 +227,18 @@ describe("typed cover letter", () => {
     expect(autoAnswer("Cover Letter (upload a file)", [], ctx)).toBeNull();
   });
 });
+
+describe("notice period, commute, address country, FINRA", () => {
+  it("no notice period", () => {
+    expect((rule("Do you have a notice period with your current employer or other restrictions on your availability to start?*", ["Yes", "No"]) as { value: string }).value).toBe("No");
+    expect(rule("What is your notice period?")).toBeNull();
+  });
+  it("office-centric requirement is met, commute-or-relocate is Yes", () => {
+    expect((rule("Rent the Runway currently operates on an office-centric model, with employees working from our Brooklyn office 4-days per week. Can you meet this requirement?") as { value: string }).value).toMatch(/^Yes/);
+    expect((rule("Are you currently located within, or planning to relocate to be within, a reasonable commute of any of this job's listed locations?") as { value: string }).value).toBe("Yes");
+  });
+  it("home address country and FINRA", () => {
+    expect((rule("Home Address Country*") as { value: string }).value).toBe("United States");
+    expect((rule("What FINRA license(s), if any, do you currently hold?") as { value: string }).value).toBe("None");
+  });
+});

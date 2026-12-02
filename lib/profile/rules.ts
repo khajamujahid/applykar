@@ -91,6 +91,20 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   if (/^(do|did|have|has|are) you\b.{0,40}\b(ph\.?d|doctorate|doctoral)\b/i.test(q)) {
     return { value: firstNo(opts) ?? "No" };
   }
+  // Notice period / start restrictions: none (saved availability is Immediately).
+  if (/notice period|restrictions? on your availability|availability to start|any (commitments|obligations) (that )?(would|may) (prevent|delay)/i.test(q) && /\?|do you|have you|are there/i.test(q) && !/how (long|many)|what is|start date|when/i.test(q)) {
+    return opts.length ? { value: firstNo(opts) ?? "No" } : { value: "No notice period; available immediately" };
+  }
+  // "Located within, or planning to relocate to be within, a reasonable commute of ..." -> Yes (he relocates / commutes for the role).
+  if (/located within.{0,60}(commute|relocat)|planning to relocate.{0,60}commute|within a reasonable commute/i.test(q) && !(NON_US.test(q) && !US_MARK.test(q)) && !/remote only/i.test(q)) {
+    return { value: opts.find((o) => /^yes\b/i.test(o)) ?? "Yes" };
+  }
+  // Licenses he does not hold (FINRA / Series): none.
+  if (/finra|series (6|7|63|65|66)\b|securities license/i.test(q) && /hold|have|licen[sc]e/i.test(q) && !opts.length) return { value: "None" };
+  // Address country field.
+  if (/^(home |mailing |residential |permanent |current )?(address )?country\*?$/i.test(q) && /address|home|mailing|residential/i.test(q)) {
+    return { value: opts.find((o) => /^united states( of america)?$|^usa?$/i.test(o)) ?? "United States" };
+  }
   // #53: full-time availability is Yes.
   if (/full[- ]?time/i.test(q) && /willing|open to|available|able to|interested|looking for|work (on|in) (a )?full/i.test(q) && !/part[- ]?time only|currently (employed|working) full/i.test(q)) {
     return { value: opts.find((o) => /^yes\b/i.test(o)) ?? "Yes" };
@@ -205,7 +219,7 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
     return { value: "U.S. Lawful Permanent Resident (Green Card holder), authorized to work for any U.S. employer without sponsorship" };
   }
   // #21: "This is a hybrid role in X. Please confirm how you will meet this requirement" -> open to relocate.
-  if (/hybrid|on-?site|in[- ]office/i.test(q) && /confirm|able to meet|meet this requirement/i.test(q) && !(NON_US.test(q) && !US_MARK.test(q))) {
+  if (/hybrid|on-?site|in[- ]office|office-centric|(working|work|be) (from|in|at) (our|the) [\w ,.-]{0,40}office|days (per|a|each) week.{0,30}office/i.test(q) && /confirm|able to meet|meet this requirement|can you meet|can you commit/i.test(q) && !(NON_US.test(q) && !US_MARK.test(q))) {
     return opts.length ? { value: opts.find((o) => /relocat|yes|able|will/i.test(o) && !/\bnot\b|unable/i.test(o)) ?? "Yes" } : { value: "Yes - I am open to relocating and can meet the hybrid/onsite schedule." };
   }
   // #27: preferred work location from a list -> closest option (Connecticut, remote, anywhere).

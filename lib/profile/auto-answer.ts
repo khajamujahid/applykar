@@ -225,7 +225,7 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
   if (/(current|previous|most recent|present) (or (current|previous) )?(job )?(title|position|role)/i.test(qp)) return current?.role ? pick(current.role) : null;
   if (/\breferr?(ed|al)?\b.*\byou\b|\bwho referred\b|referred by|employee referral/i.test(q)) return options.length ? pick("No") : yesNoStart(q) ? "No" : /name|who/i.test(q) ? "N/A" : null;
   // Degree dropdowns: the highest degree on the resume, matched to the site's wording.
-  if (/^degree\b|highest (level of )?(education|degree)|degree (level|type|obtained|earned)|education level|most recent degree|degree (you|that you) (have )?(obtained|earned|completed|received)/i.test(q)) {
+  if (/^degree\b|highest (level of )?(completed )?(education|degree)|best describes your highest|degree (level|type|obtained|earned)|education level|most recent degree|degree (you|that you) (have )?(obtained|earned|completed|received)/i.test(q)) {
     const degrees = (ctx.resume?.education ?? []).map((e) => e.degree || "");
     const level = degrees.some((d) => /doctor|ph\.?d/i.test(d)) ? "doctor|ph\\.?d" : degrees.some((d) => /master|m\.?s\b|mba/i.test(d)) ? "master|m\\.?s\\b|mba" : degrees.some((d) => /bachelor|b\.?s\b|b\.?tech|b\.?e\b/i.test(d)) ? "bachelor|b\\.?s\\b" : "";
     if (!level) return null;
