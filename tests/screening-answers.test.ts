@@ -184,3 +184,9 @@ describe("availability date and how-you-heard wording", () => {
     expect(r.value).toBe("LinkedIn");
   });
 });
+
+describe("availability to begin", () => {
+  it("is a date, not a word", () => {
+    expect((rule("What is your availability to begin?") as { value: string }).value).toMatch(/^\d\d\/\d\d\/\d{4}$/);
+  });
+});

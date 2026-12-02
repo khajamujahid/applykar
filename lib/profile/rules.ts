@@ -216,7 +216,7 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   }
 
   // An availability *date* field wants a date, not the word "Immediately": today's date means available now.
-  if (/availab\w*\s+date|date of availab|earliest availab/i.test(q) && !/government|previous|employment (start|end)/i.test(q) && !opts.length) return { value: today() };
+  if (/availab\w*\s+date|date of availab|earliest availab|availab\w*\s+(to|for)\s+(begin|start)/i.test(q) && !/government|previous|employment (start|end)/i.test(q) && !opts.length) return { value: today() };
   // B16: start date is "Immediately" (his saved availability), never a date two weeks out.
   if (/date available|available start|start date|when can you (start|begin)|earliest (start|available)|date you (can|could) (start|begin)/i.test(q) && !/government|previous|employment (start|end)/i.test(q) && !opts.length) {
     return { value: saved("availability") ?? "Immediately" };
