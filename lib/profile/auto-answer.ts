@@ -187,6 +187,29 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
   const q = normalizeSkills(label.trim());
   if (!q || SENSITIVE_RE.test(q)) return null;
   const pick = (value: string | null) => (value == null ? null : options.length ? matchOption(value, options) : value);
+  // Greenhouse education block: Discipline / field of study and start/end month + year, from the resume's latest degree.
+  {
+    const edu = ctx.resume?.education?.[0];
+    if (edu && /^(discipline|field of study|major)\*?$/i.test(q.replace(/\*/g, "").trim())) {
+      const major = (edu.major || "").trim();
+      if (major) {
+        if (!options.length) return major;
+        return options.find((o) => o.toLowerCase().includes(major.toLowerCase())) ?? matchOption(major, options) ?? options.find((o) => /computer science/i.test(o)) ?? null;
+      }
+    }
+    const when = /^(start|end) date (month|year)\*?$/i.exec(q.replace(/\*/g, "").trim());
+    if (edu && when) {
+      const raw = when[1]!.toLowerCase() === "start" ? edu.startDate : edu.endDate;
+      const m = /([A-Za-z]{3,9})\.?\s+(\d{4})|(\d{1,2})\/(\d{4})|(\d{4})/.exec(raw ?? "");
+      if (m) {
+        const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+        const monthIdx = m[1] ? MONTHS.findIndex((x) => x.toLowerCase().startsWith(m[1]!.toLowerCase().slice(0, 3))) : m[3] ? Number(m[3]) - 1 : -1;
+        const year = m[2] ?? m[4] ?? m[5] ?? "";
+        if (when[2]!.toLowerCase() === "year") return options.length ? matchOption(year, options) : year;
+        if (monthIdx >= 0) return options.length ? (options.find((o) => o.toLowerCase().startsWith(MONTHS[monthIdx]!.toLowerCase().slice(0, 3))) ?? options.find((o) => Number(o) === monthIdx + 1) ?? null) : MONTHS[monthIdx]!;
+      }
+    }
+  }
   const corpus = skillCorpus(ctx);
   const terms = questionTerms(q);
   // Report each skill with the resume's own casing ("React", not "react"); an alias hit reports the asked name.

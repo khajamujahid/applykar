@@ -23,7 +23,7 @@ const ctx: AutoContext = {
       { role: "AI Software Engineer", company: "Optum", startDate: "Jul 2025", endDate: "Present", responsibilities: ["Built Python and Kafka data pipelines on AWS that served 2M members", "Led LLM evaluation for a clinical search project"], technologies: ["Python", "Kafka", "AWS"] },
       { role: "Software Engineer", company: "Staples", startDate: "Jan 2022", endDate: "Jul 2023", responsibilities: ["Delivered React and TypeScript storefront features used by customers daily"], technologies: ["React"] },
     ],
-    education: [{ university: "University of New Haven", degree: "Master of Science (M.S.)", major: "Data Science" }],
+    education: [{ university: "University of New Haven", degree: "Master of Science (M.S.)", major: "Data Science", startDate: "Aug 2023", endDate: "May 2025" }],
     skillCategories: [{ name: "Data", skills: ["Python", "SQL", "Snowflake", "Spark"] }],
   } as never,
 };
@@ -285,5 +285,14 @@ describe("residence, time zone, sanctions, travel, language, job applying for", 
     const a = autoAnswer("What is your most proficient programming language?", [], ctx);
     expect(a).toBeTruthy();
     expect(autoAnswer("What full time job(s) are you applying for?", [], { ...ctx, job: { title: "Data Engineer", companyName: "Shield" } })).toBe("Data Engineer");
+  });
+});
+
+describe("education block fields", () => {
+  it("discipline and dates come from the resume's latest degree", () => {
+    expect(autoAnswer("Discipline*", [], ctx)).toBe("Data Science");
+    expect(autoAnswer("Discipline*", ["Computer Science", "Data Science / Analytics", "Biology"], ctx, "choice")).toBe("Data Science / Analytics");
+    expect(autoAnswer("Start date year*", [], ctx)).toBe("2023");
+    expect(autoAnswer("End date month", ["January", "February", "March", "April", "May", "June"], ctx, "choice")).toBe("May");
   });
 });
