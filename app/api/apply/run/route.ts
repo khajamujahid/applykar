@@ -10,10 +10,14 @@ export const maxDuration = 300;
 export async function POST(request: Request) {
   if (!workerAuthorized(request)) return Response.json({ error: "Unauthorized" }, { status: 401 });
   const origin = new URL(request.url).origin;
+  // Optional targeted run: {"ids": [applicationId, ...]} works exactly those queued applications through the same
+  // pipeline (no top-up of the queue, no hand-off). Used to run a small batch on demand.
+  const body = (await request.json().catch(() => null)) as { ids?: unknown } | null;
+  const ids = Array.isArray(body?.ids) ? body.ids.filter((v): v is string => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v)).slice(0, 20) : null;
   after(async () => {
-    await drainQueue(launchChromium, { origin });
+    await drainQueue(launchChromium, ids?.length ? { origin, ids } : { origin });
   });
-  return Response.json({ started: true });
+  return Response.json({ started: true, ...(ids?.length ? { ids: ids.length } : {}) });
 }
 
 /**
