@@ -230,7 +230,15 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     const level = degrees.some((d) => /doctor|ph\.?d/i.test(d)) ? "doctor|ph\\.?d" : degrees.some((d) => /master|m\.?s\b|mba/i.test(d)) ? "master|m\\.?s\\b|mba" : degrees.some((d) => /bachelor|b\.?s\b|b\.?tech|b\.?e\b/i.test(d)) ? "bachelor|b\\.?s\\b" : "";
     if (!level) return null;
     if (!options.length) return degrees[0] ?? null;
-    return options.find((o) => new RegExp(level, "i").test(o)) ?? null;
+    const hits = options.filter((o) => new RegExp(level, "i").test(o));
+    const mba = degrees.some((d) => /mba|business admin/i.test(d));
+    // Prefer the plain "Master's Degree" / "Bachelor's Degree" wording over MBA, M.D., J.D. and "of Science in ..." lists.
+    return (
+      hits.find((o) => /^(master|bachelor|doctor(ate)?)('?s)?( degree)?$|^master of science/i.test(o.trim())) ??
+      hits.find((o) => mba || !/business admin|m\.?b\.?a|medicine|m\.?d\.?\b|juris|j\.?d\.?\b|engineer'?s/i.test(o)) ??
+      hits[0] ??
+      null
+    );
   }
   // English proficiency: he works in English in the U.S.; the highest level offered.
   if (/english (level|proficiency|fluency)|level of english|how (well|fluent).*english|rate your .*english/i.test(q)) {

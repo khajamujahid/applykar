@@ -242,3 +242,16 @@ describe("notice period, commute, address country, FINRA", () => {
     expect((rule("What FINRA license(s), if any, do you currently hold?") as { value: string }).value).toBe("None");
   });
 });
+
+describe("degree dropdown picks the plain Master's option, not the MBA", () => {
+  it("maps M.S. to Master's Degree", () => {
+    const opts = ["Associate's Degree", "Bachelor's Degree", "Doctor of Medicine (M.D.)", "Doctor of Philosophy (Ph.D.)", "Engineer's Degree", "High School", "Juris Doctor (J.D.)", "Master of Business Administration (M.B.A.)", "Master's Degree", "Other"];
+    expect(autoAnswer("Degree*", opts, ctx, "choice")).toBe("Master's Degree");
+  });
+});
+
+describe("securities licenses", () => {
+  it("never held: No", () => {
+    expect((rule("Have you ever maintained any licenses or registrations (e.g. Series 7, Series 63)? This excludes CPA/CFA.", ["Yes", "No"]) as { value: string }).value).toBe("No");
+  });
+});

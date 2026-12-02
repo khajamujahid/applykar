@@ -100,7 +100,10 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
     return { value: opts.find((o) => /^yes\b/i.test(o)) ?? "Yes" };
   }
   // Licenses he does not hold (FINRA / Series): none.
-  if (/finra|series (6|7|63|65|66)\b|securities license/i.test(q) && /hold|have|licen[sc]e/i.test(q) && !opts.length) return { value: "None" };
+  if (/finra|series (6|7|63|65|66)\b|securities license/i.test(q) && /hold|have|maintain|licen[sc]e|registration/i.test(q)) {
+    if (/^(have|do|did|are) you\b|\bever (held|maintained|had)\b/i.test(q)) return opts.length ? { value: firstNo(opts) ?? "No" } : { value: "No" };
+    if (!opts.length) return { value: "None" };
+  }
   // Address country field.
   if (/^(home |mailing |residential |permanent |current )?(address )?country\*?$/i.test(q) && /address|home|mailing|residential/i.test(q)) {
     return { value: opts.find((o) => /^united states( of america)?$|^usa?$/i.test(o)) ?? "United States" };
