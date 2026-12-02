@@ -256,6 +256,18 @@ export async function trimPage(page: import("playwright-core").Page) {
 }
 
 /** Run one claimed application end to end. Never throws. */
+const sourceLocks = new Map<string, Promise<void>>();
+/** Serialize applications that share an emailed-code sender within this process. Returns the release function. */
+export async function sourceLock(source: string): Promise<() => void> {
+  if (source !== "greenhouse") return () => undefined;
+  const previous = sourceLocks.get(source) ?? Promise.resolve();
+  let release!: () => void;
+  const mine = new Promise<void>((resolve) => { release = resolve; });
+  sourceLocks.set(source, previous.then(() => mine));
+  await previous;
+  return release;
+}
+
 export async function processApplication(
   app: { id: string; profileId: string; jobId: string },
   launch: () => Promise<Browser>,
@@ -341,6 +353,8 @@ export async function processApplication(
       };
       const deadline = atsDeadlineMs(source);
       let timer: ReturnType<typeof setTimeout> | undefined;
+      // Greenhouse mails a security code per application from one sender: run those one at a time so codes never cross.
+      const releaseLock = await sourceLock(source);
       const result = await Promise.race([
         applyOnPage(page as never, request),
         new Promise<Awaited<ReturnType<typeof applyOnPage>>>((resolve) => {
@@ -349,7 +363,7 @@ export async function processApplication(
             resolve({ status: "failed", error: `Stopped after ${Math.round(deadline / 1000)}s on the ${source} form (per-site time limit)`, missing: [], proofNote: null, screenshotPath: null, answers: [] });
           }, deadline);
         }),
-      ]).finally(() => clearTimeout(timer));
+      ]).finally(() => { clearTimeout(timer); releaseLock(); });
       const uploaded = (result.answers ?? []).some((a) => a.question === "Resume") || Boolean((request as { uploadedResume?: string }).uploadedResume);
       if (resume && uploaded) await addEvent(app.id, "resume_uploaded", `Uploaded your ${resume.note.startsWith("Tailored") ? "tailored " : ""}resume (${resume.filename}, ${Math.round(resume.pdf.length / 1024)} KB, sha256 ${createHash("sha256").update(resume.pdf).digest("hex").slice(0, 12)})`).catch(() => undefined);
       if (drafts.length) {

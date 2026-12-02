@@ -190,3 +190,20 @@ describe("availability to begin", () => {
     expect((rule("What is your availability to begin?") as { value: string }).value).toMatch(/^\d\d\/\d\d\/\d{4}$/);
   });
 });
+
+describe("greenhouse applications run one at a time", () => {
+  it("serializes the same source and lets others through", async () => {
+    const { sourceLock } = await import("@/lib/apply/pipeline");
+    const order: string[] = [];
+    const run = async (name: string, source: string, ms: number) => {
+      const release = await sourceLock(source);
+      order.push(`start ${name}`);
+      await new Promise((r) => setTimeout(r, ms));
+      order.push(`end ${name}`);
+      release();
+    };
+    await Promise.all([run("a", "greenhouse", 30), run("b", "greenhouse", 5), run("c", "lever", 1)]);
+    expect(order.indexOf("end a")).toBeLessThan(order.indexOf("start b"));
+    expect(order.indexOf("start c")).toBeLessThan(order.indexOf("end a"));
+  });
+});
