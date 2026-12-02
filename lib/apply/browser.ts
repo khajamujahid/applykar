@@ -802,10 +802,17 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
       await shoot();
       return verificationMissed(request, "code", screenshotPath);
     }
-    const boxes = await splitCode.count();
-    for (let index = 0; index < boxes && index < code.length; index += 1) await splitCode.nth(index).fill(code[index]);
-    await page.locator("button[type='submit'], input[type='submit'], button:has-text('Submit application')").first().click();
-    await page.waitForFunction((re) => new RegExp(re, "i").test(document.body?.innerText ?? ""), CONFIRM_RE.source, { timeout: 15_000 }).catch(() => undefined);
+    const submitCode = async () => {
+      await page.locator("button[type='submit'], input[type='submit'], button:has-text('Submit application')").first().click();
+      await page.waitForFunction((re) => new RegExp(re, "i").test(document.body?.innerText ?? ""), CONFIRM_RE.source, { timeout: 15_000 }).catch(() => undefined);
+    };
+    await typeSplitCode(page, splitCode, code);
+    await submitCode();
+    // A box that dropped a character gives "Incorrect security code" although the code is right: retype it once, key by key.
+    if (!CONFIRM_RE.test(await page.locator("body").innerText().catch(() => "")) && (await splitCode.count()) > 0 && /incorrect security code/i.test(await page.locator("body").innerText().catch(() => ""))) {
+      await typeSplitCode(page, splitCode, code, true);
+      await submitCode();
+    }
   }
   const codeField = page.locator("input[name='code'], #verification_code").first();
   if ((await codeField.count()) > 0 && request.verification) {
@@ -836,6 +843,24 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     error: problems ? `The site did not accept the form: ${problems}` : "No confirmation appeared after submit.",
     answers: filled,
   };
+}
+
+/** Put an emailed security code into the split boxes and read it back; `slow` types key by key from the first box. */
+async function typeSplitCode(page: Page, boxes: ReturnType<Page["locator"]>, code: string, slow = false) {
+  const count = await boxes.count();
+  const readBack = async () => {
+    let value = "";
+    for (let index = 0; index < count; index += 1) value += (await boxes.nth(index).inputValue().catch(() => "")) || "";
+    return value;
+  };
+  if (!slow) {
+    for (let index = 0; index < count && index < code.length; index += 1) await boxes.nth(index).fill(code[index]);
+    if ((await readBack()) === code.slice(0, count)) return;
+  }
+  for (let index = 0; index < count; index += 1) await boxes.nth(index).fill("").catch(() => undefined);
+  await boxes.first().click().catch(() => undefined);
+  for (const ch of code.slice(0, count)) await page.keyboard.type(ch, { delay: 60 });
+  await page.waitForTimeout(250);
 }
 
 /**
