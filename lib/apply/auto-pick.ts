@@ -23,6 +23,31 @@ export function inLane(title: string): boolean {
   return LANE.test(title) && !OUT_OF_LANE.test(title);
 }
 
+/** Per-ATS and per-company outcomes of past attempts, used to put captcha-light sites first (never to solve captchas). */
+export type OutcomeStats = { ats: Record<string, { n: number; captcha: number; applied: number }>; company: Record<string, { n: number; captcha: number }> };
+
+/** Captcha rate with a mild prior (so one captcha on a new site is not a verdict). */
+export function captchaRate(s: { n: number; captcha: number } | undefined): number {
+  return ((s?.captcha ?? 0) + 0.25) / ((s?.n ?? 0) + 1);
+}
+
+/** ATSes that rarely show a captcha on a first try; they get a small head start before any history exists. */
+const CAPTCHA_LIGHT = new Set(["greenhouse", "ashby", "workable", "smartrecruiters", "bamboohr", "recruitee", "breezy", "jazzhr", "rippling"]);
+
+/**
+ * Ranking score for picking: the match score, nudged toward sites that finish without a captcha: up to -30 for an ATS
+ * whose past attempts mostly hit captchas, up to -20 for a company that already showed one, and a small head start
+ * for captcha-light ATSes and ones that have submitted before.
+ */
+export function adjustedScore(score: number, ats: string | null, company: string, stats: OutcomeStats): number {
+  const a = ats ? stats.ats[ats] : undefined;
+  const c = stats.company[company.toLowerCase()];
+  let adj = score - 30 * captchaRate(a) - (c && c.captcha > 0 ? 20 * Math.min(1, c.captcha / Math.max(1, c.n)) : 0);
+  if (ats && CAPTCHA_LIGHT.has(ats)) adj += 3;
+  if (a && a.applied > 0) adj += Math.min(6, a.applied * 2);
+  return adj;
+}
+
 export const AUTO_MIN_SCORE = Number(process.env.AUTO_MIN_SCORE || 55);
 
 /** Job types he takes: full-time always; contract when he prefers C2C (his profile does). */
@@ -56,6 +81,25 @@ async function countSince(where: ReturnType<typeof sql>): Promise<number> {
   return Number(list[0]?.n ?? 0);
 }
 
+/** Outcomes of every finished attempt so far, grouped by ATS and company. */
+export async function loadOutcomeStats(profileId: string): Promise<OutcomeStats> {
+  const rows = await getDb().execute(sql`
+    SELECT j.source, j.external_id, j.apply_url, j.company_name, a.status, a.missing
+    FROM applications a JOIN jobs j ON j.id = a.job_id
+    WHERE a.profile_id = ${profileId}::uuid AND a.status NOT IN ('queued', 'applying')`);
+  const list = ("rows" in rows ? rows.rows : rows) as { source: string; external_id: string; apply_url: string; company_name: string; status: string; missing: string[] | null }[];
+  const stats: OutcomeStats = { ats: {}, company: {} };
+  for (const r of list) {
+    const ats = applyTarget({ source: r.source, externalId: r.external_id, applyUrl: r.apply_url } as never)?.source ?? r.source;
+    const captcha = (r.missing ?? []).some((m) => /^needs you: captcha/i.test(m));
+    const a = (stats.ats[ats] ??= { n: 0, captcha: 0, applied: 0 });
+    a.n += 1; if (captcha) a.captcha += 1; if (r.status === "applied") a.applied += 1;
+    const c = (stats.company[r.company_name.toLowerCase()] ??= { n: 0, captcha: 0 });
+    c.n += 1; if (captcha) c.captcha += 1;
+  }
+  return stats;
+}
+
 /**
  * Queue the next batch for background auto-apply. Returns what it picked (dry: picks without queueing).
  * Does nothing unless Background auto-apply is ON (or `force` for a dry run).
@@ -81,7 +125,13 @@ export async function autoQueue(options: { dry?: boolean; force?: boolean; limit
   const rows = ids.length ? await getDb().select({ id: jobs.id, source: jobs.source, externalId: jobs.externalId, applyUrl: jobs.applyUrl, w2Only: jobs.w2Only, usScope: jobs.usScope }).from(jobs).where(inArray(jobs.id, ids)) : [];
   const supported = new Set(rows.filter((r) => applyTarget(r)).map((r) => r.id));
   const meta = new Map(rows.map((r) => [r.id, r]));
-  const ranked = [...result.jobs].sort((x, y) => y.score - x.score).map((j) => ({ ...j, w2Only: Boolean(meta.get(j.id)?.w2Only), usScope: (meta.get(j.id)?.usScope ?? "unknown") as ScoredJob["usScope"] }));
+  // Captcha-light sites first: rank by the score adjusted with what past runs learned about each ATS and company.
+  const stats = await loadOutcomeStats(profileId).catch(() => ({ ats: {}, company: {} }) as OutcomeStats);
+  const rank = (j: { id: string; score: number; companyName: string }) => {
+    const r = meta.get(j.id);
+    return adjustedScore(j.score, r ? (applyTarget(r)?.source ?? null) : null, j.companyName, stats);
+  };
+  const ranked = [...result.jobs].sort((x, y) => rank(y) - rank(x)).map((j) => ({ ...j, w2Only: Boolean(meta.get(j.id)?.w2Only), usScope: (meta.get(j.id)?.usScope ?? "unknown") as ScoredJob["usScope"] }));
   const picks = pickJobs(ranked, { types, skipW2Only: profile.skipW2Only, usaOnly: profile.usaOnly, minScore: AUTO_MIN_SCORE, limit: room, supported: (id) => supported.has(id) });
   const byId = new Map(result.jobs.map((j) => [j.id, j]));
   if (!options.dry) for (const id of picks) await queueApply(profileId, id);

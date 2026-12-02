@@ -21,6 +21,21 @@ export async function refreshInbox(): Promise<void> {
   await pollImapInbox().catch(() => undefined);
 }
 
+/**
+ * The name an ATS mail uses for the employer: "Security code for your application to LTK" for "LTK USA". Drops the
+ * parenthetical and generic suffixes so the mail-matching in verify-mail finds the right message when several
+ * applications on the same ATS wait for codes at once.
+ */
+export function mailEmployer(name: string): string {
+  const base = name
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/[,™®]/g, " ")
+    .replace(/\b(usa|us|u\.s\.|inc|llc|ltd|corp|co|operations|international|holdings|an upwork company)\b\.?/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return base.replace(/[^a-z0-9]/gi, "").length >= 3 ? base : name;
+}
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -76,14 +91,14 @@ export function mailWaiter(profileId: string, since: Date, attempts = Number(pro
     getCode: async (employer: string) => {
       if (files) return files.getCode(employer);
       const g = await connected();
-      if (g) return g.getCode(employer);
+      if (g) return g.getCode(mailEmployer(employer));
       usedFallback = true;
       return (await poll(() => lookup(() => getLatestCode(profileId, employer, after))))?.code ?? null;
     },
     getLink: async (employer: string) => {
       if (files) return files.getLink(employer);
       const g = await connected();
-      if (g) return g.getLink(employer);
+      if (g) return g.getLink(mailEmployer(employer));
       usedFallback = true;
       return (await poll(() => lookup(() => getVerifyLink(profileId, employer, after))))?.url ?? null;
     },

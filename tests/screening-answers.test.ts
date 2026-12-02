@@ -162,3 +162,14 @@ describe("blocks and closed pages", () => {
     expect(isSiteBlocked(null, null, [BLOCKED_MISSING])).toBe(true);
   });
 });
+
+describe("employer name used to match verification mail", async () => {
+  const { mailEmployer } = await import("@/lib/apply/mail-wait");
+  it("matches the short name ATS mails use", () => {
+    expect(mailEmployer("LTK USA")).toBe("LTK");
+    expect(mailEmployer("Geospatial Consulting Group International (geocgi)")).toBe("Geospatial Consulting Group");
+    expect(mailEmployer("Lifted, an Upwork Company™")).toBe("Lifted");
+    expect(mailEmployer("Addepar")).toBe("Addepar");
+    expect(mailEmployer("US")).toBe("US");
+  });
+});

@@ -53,6 +53,7 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
     { label: "Needs info", value: count(["needs_info"]) - captchaRows },
     { label: "Skipped", value: count(["skipped"]) },
   ];
+  const finishList = rows.filter((r) => r.status === "needs_info" && needsCaptchaLabel(r.missing));
   const tab = TABS.find((t) => t.key === status) ?? TABS[0];
   const pool = found ?? rows;
   const visible = tab.statuses
@@ -82,6 +83,35 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
             </div>
           ))}
         </div>
+        {finishList.length ? (
+          <section id="ready-to-finish" className="mt-6 rounded-xl border border-[#f0d9a6] bg-[#fff8eb] p-4">
+            <h2 className="flex items-center gap-2 text-[16px] font-semibold">
+              Ready to finish
+              <span className="inline-flex min-w-6 items-center justify-center rounded-full bg-[#d89614] px-2 py-0.5 text-[12px] font-semibold text-white">{finishList.length}</span>
+            </h2>
+            <p className="mt-1 text-[12.5px] text-[#3f3e55]">Filled with your answers and tailored resume. A captcha stopped the submit, and Applykar never bypasses captchas: tap Finish application, tick the captcha and submit.</p>
+            <ul className="mt-3 space-y-2">
+              {finishList.map((r) => (
+                <li key={r.id} className="flex flex-col gap-2 rounded-lg border border-[#f0d9a6] bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
+                  <Link href={`/applications/${r.id}?tab=details`} className="flex min-w-0 items-center gap-3">
+                    <CompanyLogo name={r.companyName} size={36} />
+                    <span className="min-w-0">
+                      <span className="block truncate text-[14px] font-semibold">{r.title}</span>
+                      <span className="block truncate text-[12.5px] text-[#3f3e55]">
+                        {r.companyName}
+                        {r.ats ? ` · ${r.ats}` : ""} · {timeAgo(r.updatedAt)}
+                      </span>
+                    </span>
+                  </Link>
+                  <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                    {r.hasTailored ? <ResumeLinks id={r.id} /> : null}
+                    <OpenFinishLink href={r.sourceUrl || r.applyUrl} />
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         <nav className="mt-6 flex flex-wrap gap-x-1 border-b border-border">
           {TABS.map((t) => (
             <Link
@@ -90,6 +120,7 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
               className={`-mb-px shrink-0 border-b-2 px-3 py-2.5 text-[13.5px] ${t.key === tab.key ? "border-primary font-medium text-[#2f2496]" : "border-transparent text-[#3f3e55] hover:text-foreground"}`}
             >
               {t.label}
+              {t.key === "captcha" && finishList.length ? <span className="ml-1.5 rounded-full bg-[#d89614] px-1.5 py-0.5 text-[11px] font-semibold text-white">{finishList.length}</span> : null}
             </Link>
           ))}
         </nav>

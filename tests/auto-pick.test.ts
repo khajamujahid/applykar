@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allowedJobTypes, pickJobs } from "@/lib/apply/auto-pick";
+import { adjustedScore, allowedJobTypes, captchaRate, pickJobs, type OutcomeStats } from "@/lib/apply/auto-pick";
 
 const job = (id: string, over: Record<string, unknown> = {}) => ({ id, score: 80, jobType: "full_time" as const, w2Only: false, usScope: "us" as never, applicationStatus: null, ...over }) as never;
 const opts = { types: allowedJobTypes(true), skipW2Only: true, usaOnly: true, minScore: 55, limit: 10, supported: () => true };
@@ -35,5 +35,25 @@ describe("auto-apply lane", () => {
   });
   it("pickJobs applies the lane when titles are given", () => {
     expect(pickJobs([job("a", { title: "Corporate Controller" }), job("b", { title: "Backend Engineer" })], opts)).toEqual(["b"]);
+  });
+});
+
+describe("captcha-aware ranking", () => {
+  const stats: OutcomeStats = {
+    ats: { lever: { n: 8, captcha: 6, applied: 0 }, greenhouse: { n: 10, captcha: 0, applied: 4 }, workday: { n: 3, captcha: 0, applied: 0 } },
+    company: { jobgether: { n: 3, captcha: 3 } },
+  };
+  it("a captcha-heavy ATS ranks below a captcha-free one with a lower match score", () => {
+    expect(adjustedScore(82, "greenhouse", "Acme", stats)).toBeGreaterThan(adjustedScore(88, "lever", "Acme", stats));
+  });
+  it("a company that already showed a captcha is deprioritized", () => {
+    expect(adjustedScore(80, "greenhouse", "Jobgether", stats)).toBeLessThan(adjustedScore(80, "greenhouse", "Other", stats));
+  });
+  it("an ATS with no history gets only the small light-ATS head start", () => {
+    expect(captchaRate(undefined)).toBeLessThan(0.3);
+    expect(adjustedScore(80, "ashby", "X", { ats: {}, company: {} })).toBeGreaterThan(adjustedScore(80, "workday", "X", { ats: {}, company: {} }));
+  });
+  it("is stable for jobs with the same site", () => {
+    expect(adjustedScore(90, "greenhouse", "A", stats)).toBeGreaterThan(adjustedScore(80, "greenhouse", "B", stats));
   });
 });
