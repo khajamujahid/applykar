@@ -265,3 +265,25 @@ describe("degree wording maps to the plain option", () => {
     expect(matchOption("Master of Science (M.S.)", [])).toBe("Master of Science (M.S.)");
   });
 });
+
+describe("residence, time zone, sanctions, travel, language, job applying for", () => {
+  it("answers residence facts", () => {
+    expect((rule("Do you currently reside in California or Puerto Rico?", ["Yes", "No"]) as { value: string }).value).toBe("No");
+    expect((rule("In what time zone do you currently reside?", ["Pacific", "Central", "Eastern", "Mountain"]) as { value: string }).value).toBe("Eastern");
+    expect((rule("What state do you currently reside in?*") as { value: string }).value).toBe("Connecticut");
+  });
+  it("sanctioned countries: No", () => {
+    expect((rule("Please indicate whether you are either a citizen or resident of any of the following countries: Cuba, Iran, North Korea, Syria or Crimea Region of Ukraine.") as { value: string }).value).toBe("No");
+  });
+  it("small travel share is Yes, large is left", () => {
+    expect((rule("This position might require ~ 20% US based travel. Are you able to travel?*") as { value: string }).value).toBe("Yes");
+  });
+  it("accuracy certification phrase", () => {
+    expect(rule("By selecting 'yes', you agree that the information you've provided in your application (resume included) is true and correct.", ["Yes", "No"])).toBeTruthy();
+  });
+  it("most proficient language comes from the resume; applying-for is the job title", () => {
+    const a = autoAnswer("What is your most proficient programming language?", [], ctx);
+    expect(a).toBeTruthy();
+    expect(autoAnswer("What full time job(s) are you applying for?", [], { ...ctx, job: { title: "Data Engineer", companyName: "Shield" } })).toBe("Data Engineer");
+  });
+});

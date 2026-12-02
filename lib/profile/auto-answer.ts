@@ -206,6 +206,17 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
   if (/start-?up|small (engineering )?team|early[- ]stage/i.test(q) && !options.length && !/start-?up|early[- ]stage|founding/i.test(corpus)) return null;
   if (/reason(s)? for leaving|why (are|did) you (leav|look)/i.test(q) && !options.length) return "Looking for a role where I can take on new challenges and keep growing while contributing my experience.";
   if (/^references?\b/i.test(q) && !options.length) return "Available upon request.";
+  // "What is your most proficient programming language?": the language his resume mentions most.
+  if (/(most|best|strongest|primary|main|preferred|favou?rite)\b[^?]{0,30}\b(programming|coding|scripting)?\s*language/i.test(q) && !/spoken|native|english|fluent/i.test(q)) {
+    const langs = ["Python", "Java", "SQL", "JavaScript", "TypeScript", "Scala", "C#", "C++", "Go", "R", "Rust", "Ruby", "PHP", "Kotlin", "Swift"];
+    const count = (l: string) => (corpus.match(new RegExp(`(^|[^A-Za-z+#])${l.replace(/[+#]/g, "\\$&")}([^A-Za-z+#]|$)`, "g")) ?? []).length;
+    const ranked = langs.map((l) => ({ l, n: count(l) })).filter((x) => x.n > 0 && x.l !== "SQL").sort((a, b) => b.n - a.n);
+    const top = ranked[0]?.l;
+    if (!top) return null;
+    return options.length ? matchOption(top, options) : top;
+  }
+  // "What job(s) are you applying for?": the role in front of us.
+  if (/what (full[- ]?time |part[- ]?time )?(job|role|position)s?(\(s\))? (are|is) you (applying|interested)|which (job|role|position)s?\b.{0,20}applying for|position (you are )?applying for/i.test(q) && !options.length && ctx.job?.title) return ctx.job.title;
   // A typed cover letter: a short note built from the same resume-grounded "why this role" answer (nothing invented).
   if (/^cover letter\b|^letter of interest\b|^cover note\b/i.test(q) && !options.length && !/upload|attach|file/i.test(q)) {
     const why = autoAnswer("Why are you interested in this role?", [], ctx, kind);

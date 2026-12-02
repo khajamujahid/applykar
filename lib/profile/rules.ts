@@ -59,7 +59,7 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   const agreeOr = (reason: string): RuleResult => agreeAnswer(q, opts, saved) ?? { leave: true, reason };
   const plain = !NOT_PLAIN.test(q);
   if (plain && /i hereby (declare|certify|affirm)|declare that (the|all) (information|statements)|i certify|certify that|\battest|under penalty/i.test(q)) return agreeOr("legal certification with no clear agree option");
-  if (plain && /double-?check (all )?(of )?the information|accuracy is crucial|ensur(e|ing) (the )?accuracy|(information|answers|details) (provided )?(above |herein )?(is|are) (true|accurate|correct|complete)|confirm (that )?(all )?(the )?(information|answers) .{0,30}(accurate|correct|true)/i.test(q)) return agreeOr("accuracy confirmation with no clear agree option");
+  if (plain && /double-?check (all )?(of )?the information|accuracy is crucial|ensur(e|ing) (the )?accuracy|(information|answers|details) (provided )?(above |herein )?(is|are) (true|accurate|correct|complete)|information (you('ve| have) )?provided\b.{0,80}\b(true|accurate|correct)|confirm (that )?(all )?(the )?(information|answers) .{0,30}(accurate|correct|true)/i.test(q)) return agreeOr("accuracy confirmation with no clear agree option");
   if (plain && /^legal agreements?$|terms (and|&) conditions|terms of (use|service)|i agree to the (terms|privacy)|legal (agreement|terms)/i.test(q)) return agreeOr("legal agreement with no clear agree option");
   if (plain && /\bccpa\b|notice at collection|privacy notification|california (consumer )?privacy/i.test(q)) return agreeOr("privacy notice with no clear agree option");
   if (plain && /equal (employment )?opportunity employer/i.test(q) && /acknowledg|agree|understand|confirm/i.test(q)) return agreeOr("EEO acknowledgment with no clear agree option");
@@ -68,6 +68,24 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
 
   // B6/B7: signatures and the date that goes with them are his to sign.
   if (/signature|\be-?sign\b|sign (here|below)|sign your name|electronically sign/i.test(q) || (/today['’]?s date/i.test(q) && !/\?/.test(q))) return agreeOr("signature (no saved legal name)");
+  // Residence facts (he lives in New Haven, Connecticut, Eastern time).
+  if (/\b(reside|live|located|based)\b[^?]{0,20}\b(in|within)\b[^?]{0,40}\bcalifornia\b/i.test(q) && /puerto rico|resident|privacy|notice/i.test(q) && !/connecticut/i.test(q) && !/relocat|willing/i.test(q) && (opts.length || /\?/.test(q))) {
+    return { value: opts.length ? (firstNo(opts) ?? "No") : "No" };
+  }
+  if (/\btime ?zone\b/i.test(q) && /(reside|currently|your|located|based|live)/i.test(q) && !/willing|able to work|overlap|hours/i.test(q)) {
+    return { value: opts.find((o) => /eastern|\b(et|est|edt)\b|new york|utc-?5|gmt-?5/i.test(o)) ?? "Eastern Time (ET)" };
+  }
+  if (/^(what|which) state\b[^?]{0,40}\b(reside|live|located|based)\b|state (of|you) (residence|reside|live in)|^state of residence/i.test(q) && !/\bnot\b/i.test(q)) {
+    return { value: opts.find((o) => /^connecticut$|^ct$/i.test(o.trim())) ?? "Connecticut" };
+  }
+  // Sanctioned-country residency / citizenship screens (Cuba, Iran, North Korea, Syria, Crimea): he is neither.
+  if (/\b(citizen|resident|national)\b[^?]{0,60}\b(cuba|iran|north korea|syria|crimea)\b/i.test(q)) {
+    return { value: opts.length ? (firstNo(opts) ?? "No") : "No" };
+  }
+  // Travel up to a quarter of the time is fine for him (more, or "overnight/international", is left).
+  if (/\b(able|willing|comfortable|ok(ay)?|open)\b[^?]{0,20}\btravel/i.test(q) && /(\d{1,2})\s*%/.test(q) && Number(/(\d{1,2})\s*%/.exec(q)?.[1]) <= 25 && !/international|overseas|abroad|weekend/i.test(q)) {
+    return { value: opts.length ? (opts.find((o) => /^yes\b/i.test(o)) ?? "Yes") : "Yes" };
+  }
   // Willingness (not an authorization form): "Are you willing to undergo a background check / drug test?" -> Yes.
   if (/(background (check|screen|investigation)|drug (test|screen)|pre-?employment (screening|testing|test))/i.test(q) && /\b(willing|able|comfortable|open to|undergo|submit to|pass|agree to (a |an |undergo|complete|take))\b/i.test(q) && !/authori[sz]e|permission|release|disclosure|fcra|convict|felon|criminal|arrest|history/i.test(q)) {
     return { value: opts.length ? (opts.find((o) => /^yes\b/i.test(o)) ?? "Yes") : "Yes" };
