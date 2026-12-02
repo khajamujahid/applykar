@@ -173,3 +173,14 @@ describe("employer name used to match verification mail", async () => {
     expect(mailEmployer("US")).toBe("US");
   });
 });
+
+describe("availability date and how-you-heard wording", () => {
+  it("answers an availability date field with a date", () => {
+    const r = rule("Please enter your earliest availability date") as { value: string };
+    expect(r.value).toMatch(/^\d\d\/\d\d\/\d{4}$/);
+  });
+  it("answers 'how you heard about <company> and this job' with LinkedIn", () => {
+    const r = rule("Tell us how you heard about Zipline and this job!") as { value: string };
+    expect(r.value).toBe("LinkedIn");
+  });
+});

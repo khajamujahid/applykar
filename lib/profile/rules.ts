@@ -215,6 +215,8 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
     if (ok) return { value: ok };
   }
 
+  // An availability *date* field wants a date, not the word "Immediately": today's date means available now.
+  if (/availab\w*\s+date|date of availab|earliest availab/i.test(q) && !/government|previous|employment (start|end)/i.test(q) && !opts.length) return { value: today() };
   // B16: start date is "Immediately" (his saved availability), never a date two weeks out.
   if (/date available|available start|start date|when can you (start|begin)|earliest (start|available)|date you (can|could) (start|begin)/i.test(q) && !/government|previous|employment (start|end)/i.test(q) && !opts.length) {
     return { value: saved("availability") ?? "Immediately" };
@@ -274,7 +276,7 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   }
 
   // B9: how did you hear -> LinkedIn, else a job board / careers-site option, else a web/search source, else Other.
-  if (/how did you (first )?(hear|find|learn)|hear about (us|this|the)|learn about .{0,40}(employer|role|job|position|us)|where did you (first )?(hear|find|see|learn)|^source$|referral source/i.test(q) && !/\breferr(ed|al)\b.*\b(by|employee)\b/i.test(q.replace(/referral source/i, ""))) {
+  if (/how (did )?you (first )?(hear|heard|find|found|learn|learned)|hear(d)? about (us|this|the)|learn about .{0,40}(employer|role|job|position|us)|where did you (first )?(hear|find|see|learn)|^source$|referral source/i.test(q) && !/\breferr(ed|al)\b.*\b(by|employee)\b/i.test(q.replace(/referral source/i, ""))) {
     if (!opts.length) return { value: "LinkedIn" };
     const pickOpt = (re: RegExp) => opts.find((o) => re.test(o));
     const value =
