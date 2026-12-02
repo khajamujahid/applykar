@@ -206,6 +206,11 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
   if (/start-?up|small (engineering )?team|early[- ]stage/i.test(q) && !options.length && !/start-?up|early[- ]stage|founding/i.test(corpus)) return null;
   if (/reason(s)? for leaving|why (are|did) you (leav|look)/i.test(q) && !options.length) return "Looking for a role where I can take on new challenges and keep growing while contributing my experience.";
   if (/^references?\b/i.test(q) && !options.length) return "Available upon request.";
+  // A typed cover letter: a short note built from the same resume-grounded "why this role" answer (nothing invented).
+  if (/^cover letter\b|^letter of interest\b|^cover note\b/i.test(q) && !options.length && !/upload|attach|file/i.test(q)) {
+    const why = autoAnswer("Why are you interested in this role?", [], ctx, kind);
+    return why ? `Dear Hiring Team,\n\n${why}\n\nThank you for your time and consideration.`.slice(0, 1500) : null;
+  }
   if (/what attracted you|why (do you want|are you interested|would you like|are you applying|did you apply)|why (this|our|us|the)\b|why .{0,30}(role|position|company|team|join)|what (interests|excites|draws) you|interest in (this|the|our|working)/i.test(q) && !options.length) {
     const ex = bestBullets(`${q} ${ctx.job?.title ?? ""}`, ctx, 1)[0];
     const skills = found.slice(0, 3).join(", ");

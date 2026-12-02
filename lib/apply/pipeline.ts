@@ -356,7 +356,17 @@ export async function processApplication(
       // Greenhouse mails a security code per application from one sender: run those one at a time so codes never cross.
       const releaseLock = await sourceLock(source);
       const result = await Promise.race([
-        applyOnPage(page as never, request),
+        (async () => {
+          const first = await applyOnPage(page as never, request);
+          // Greenhouse sometimes rejects an emailed code that was right (an intermittent site-side error): one more go with a fresh code.
+          if (source === "greenhouse" && first.status === "failed" && /incorrect security code/i.test(first.error ?? "") && !page.isClosed()) {
+            await addEvent(app.id, "retry", "The site rejected the security code; trying once more with a fresh code").catch(() => undefined);
+            await page.waitForTimeout(6_000 + Math.floor(Math.random() * 4_000)).catch(() => undefined);
+            request.verification = mailWaiter(app.profileId, new Date(), undefined, { source, until: new Date(Date.now() + 70_000) });
+            return applyOnPage(page as never, request);
+          }
+          return first;
+        })(),
         new Promise<Awaited<ReturnType<typeof applyOnPage>>>((resolve) => {
           timer = setTimeout(() => {
             void page.close().catch(() => undefined);
@@ -444,7 +454,7 @@ export function atsDeadlineMs(source: string): number {
     bamboohr: 75_000,
     rippling: 90_000,
     smartrecruiters: 90_000,
-    greenhouse: 150_000,
+    greenhouse: 200_000,
     icims: 240_000,
     workday: 420_000,
     taleo: 120_000,

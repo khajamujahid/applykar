@@ -81,6 +81,16 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   if (/high school (diploma|education)?\s*(or|\/)\s*(equivalent|ged)|\b(ged|high school diploma)\b/i.test(q) && /do you|have you|did you|completed|obtained|possess|equivalent\??$/i.test(q) && !/highest|level of education|school name|name of/i.test(q)) {
     return { value: opts.find((o) => /^yes\b/i.test(o)) ?? "Yes" };
   }
+  // Degree held: B.Tech in Computer Science (2012) and a Master's in Data Science (University of New Haven). No doctorate.
+  if (/^(do|did|have|has|are) you\b.{0,40}\b(bachelor'?s?|undergraduate|four[- ]year|4[- ]year|college)\b.{0,20}\b(degree|diploma)/i.test(q) || /\b(bachelor'?s?|master'?s?)\b.{0,3}\s*(degree)?\s*(or (higher|equivalent|above)|in (a )?(related|computer|engineering|data|technical|quantitative|stem))/i.test(q) && /\b(do you|have you|did you|you have|you hold)\b/i.test(q)) {
+    return { value: opts.find((o) => /^yes\b/i.test(o)) ?? "Yes" };
+  }
+  if (/^(do|did|have|has|are) you\b.{0,40}\b(master'?s?|graduate)\b.{0,20}\b(degree)/i.test(q) && !/or (higher|above)/i.test(q)) {
+    return { value: opts.find((o) => /^yes\b/i.test(o)) ?? "Yes" };
+  }
+  if (/^(do|did|have|has|are) you\b.{0,40}\b(ph\.?d|doctorate|doctoral)\b/i.test(q)) {
+    return { value: firstNo(opts) ?? "No" };
+  }
   // #53: full-time availability is Yes.
   if (/full[- ]?time/i.test(q) && /willing|open to|available|able to|interested|looking for|work (on|in) (a )?full/i.test(q) && !/part[- ]?time only|currently (employed|working) full/i.test(q)) {
     return { value: opts.find((o) => /^yes\b/i.test(o)) ?? "Yes" };

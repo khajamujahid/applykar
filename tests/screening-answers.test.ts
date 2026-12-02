@@ -207,3 +207,23 @@ describe("greenhouse applications run one at a time", () => {
     expect(order.indexOf("start c")).toBeLessThan(order.indexOf("end a"));
   });
 });
+
+describe("degree questions", () => {
+  it("Bachelor's degree is Yes", () => {
+    expect((rule("Do you have a Bachelor's degree?*") as { value: string }).value).toBe("Yes");
+    expect((rule("Do you have a Bachelor's degree?", ["Yes", "No"]) as { value: string }).value).toBe("Yes");
+  });
+  it("Master's is Yes, doctorate is No", () => {
+    expect((rule("Do you have a Master's degree?") as { value: string }).value).toBe("Yes");
+    expect((rule("Do you have a PhD?") as { value: string }).value).toBe("No");
+  });
+});
+
+describe("typed cover letter", () => {
+  it("is built from the resume-grounded answer, never for uploads", () => {
+    const a = autoAnswer("Cover Letter", [], ctx)!;
+    expect(a).toMatch(/^Dear Hiring Team/);
+    expect(a.length).toBeLessThan(1500);
+    expect(autoAnswer("Cover Letter (upload a file)", [], ctx)).toBeNull();
+  });
+});
