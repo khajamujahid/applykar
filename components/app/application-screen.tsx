@@ -230,7 +230,7 @@ export function ApplicationScreen({
               {needsCaptchaLabel(app.missing, app.proofNote) ? (
                 <div className="mt-5 space-y-3 rounded-lg bg-[#fff8eb] p-4">
                   <p className="text-[13px] font-semibold">Needs you: captcha</p>
-                  <p className="text-[12.5px] text-[#3f3e55]">The career site showed a captcha or bot check. Applykar will not bypass it. Open the job and finish the application yourself.</p>
+                  <p className="text-[12.5px] text-[#3f3e55]">The career site showed a captcha or bot check. Applykar will not bypass it. Your answers (below) and tailored resume are saved: press Finish application, tick the captcha and submit. If the form is empty, paste your answers from below.</p>
                   <OpenFinishLink href={link} />
                 </div>
               ) : app.status === "needs_info" && app.missing.length ? (

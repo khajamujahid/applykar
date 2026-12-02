@@ -59,6 +59,7 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   const agreeOr = (reason: string): RuleResult => agreeAnswer(q, opts, saved) ?? { leave: true, reason };
   const plain = !NOT_PLAIN.test(q);
   if (plain && /i hereby (declare|certify|affirm)|declare that (the|all) (information|statements)|i certify|certify that|\battest|under penalty/i.test(q)) return agreeOr("legal certification with no clear agree option");
+  if (plain && /double-?check (all )?(of )?the information|accuracy is crucial|ensur(e|ing) (the )?accuracy|(information|answers|details) (provided )?(above |herein )?(is|are) (true|accurate|correct|complete)|confirm (that )?(all )?(the )?(information|answers) .{0,30}(accurate|correct|true)/i.test(q)) return agreeOr("accuracy confirmation with no clear agree option");
   if (plain && /^legal agreements?$|terms (and|&) conditions|terms of (use|service)|i agree to the (terms|privacy)|legal (agreement|terms)/i.test(q)) return agreeOr("legal agreement with no clear agree option");
   if (plain && /\bccpa\b|notice at collection|privacy notification|california (consumer )?privacy/i.test(q)) return agreeOr("privacy notice with no clear agree option");
   if (plain && /equal (employment )?opportunity employer/i.test(q) && /acknowledg|agree|understand|confirm/i.test(q)) return agreeOr("EEO acknowledgment with no clear agree option");
@@ -67,6 +68,10 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
 
   // B6/B7: signatures and the date that goes with them are his to sign.
   if (/signature|\be-?sign\b|sign (here|below)|sign your name|electronically sign/i.test(q) || (/today['’]?s date/i.test(q) && !/\?/.test(q))) return agreeOr("signature (no saved legal name)");
+  // Willingness (not an authorization form): "Are you willing to undergo a background check / drug test?" -> Yes.
+  if (/(background (check|screen|investigation)|drug (test|screen)|pre-?employment (screening|testing|test))/i.test(q) && /\b(willing|able|comfortable|open to|undergo|submit to|pass|agree to (a |an |undergo|complete|take))\b/i.test(q) && !/authori[sz]e|permission|release|disclosure|fcra|convict|felon|criminal|arrest|history/i.test(q)) {
+    return { value: opts.length ? (opts.find((o) => /^yes\b/i.test(o)) ?? "Yes") : "Yes" };
+  }
   if (/background (check|screen|investigation)/i.test(q) && /authori[sz]|agree|consent|acknowledg|permission/i.test(q)) return { leave: true, reason: "background check consent" };
   // #32: HCP / prescriber transfer-of-value tracking (Abbott etc.): he is a software engineer, not a clinician.
   if (/health ?care professionals?|\bHCPs?\b|licensed prescriber|transfers? of value/i.test(q) && /physician|prescriber|none of the above/i.test(`${q} ${opts.join(" ")}`)) {
@@ -200,7 +205,7 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   }
 
   // B13: citizenship-status dropdowns that offer a permanent-resident option.
-  if (opts.length && /citizen|permanent resident|citizenship|immigration status|right to work|source of your|authori[sz]ation status|eligibility/i.test(q)) {
+  if (opts.length && /citizen|permanent resident|citizenship|immigration status|right to work|source of your|authori[sz]ation status|work authori[sz]ation|authori[sz]ation to work|eligibility/i.test(q)) {
     const pr = opts.find((o) => /permanent resident|green card|\blpr\b/i.test(o) && !/\bnot\b|non-/i.test(o));
     if (pr) return { value: pr };
   }
@@ -224,12 +229,33 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
 
   // ATS #11: the relocation-locations text box wants places, not "Yes".
   if (/relocat/i.test(q) && /which|what|where|list|type city/i.test(q) && /location|cit(y|ies)|state/i.test(q) && !opts.length) return { value: "Open to relocate anywhere in the US" };
+  // Willing to work onsite / hybrid / in the office: Yes (open to relocating within the U.S.).
+  if (/\b(able|willing|comfortable|open|prepared|available)\b.{0,25}\b(work(ing)?|be|being|come|coming|report(ing)?|travel|commut(e|ing))\b.{0,60}\b(on-?site|in[- ]office|in[- ]person|hybrid|office|headquarters|hq)\b/i.test(q) && !(NON_US.test(q) && !US_MARK.test(q)) && !/part[- ]?time|weekend|overnight|night shift/i.test(q)) {
+    return { value: opts.length ? (opts.find((o) => /^yes\b/i.test(o)) ?? opts.find((o) => /relocat|willing|able/i.test(o) && !/\bnot\b|unable/i.test(o)) ?? "Yes") : "Yes" };
+  }
+  // "Do you live in one of the following states: …": Yes when Connecticut is listed.
+  if (/(live|reside|located|based) (in|within) (one|any) of (the )?(following|these) (u\.?s\.? )?states/i.test(q)) {
+    return { value: opts.length ? (opts.find((o) => (/connecticut|\bCT\b/i.test(q) ? /^yes\b/i : /^no\b/i).test(o)) ?? (/connecticut|\bCT\b/i.test(q) ? "Yes" : "No")) : /connecticut|\bCT\b/i.test(q) ? "Yes" : "No" };
+  }
+  // "Are you currently based in any of these countries?": Yes when the United States is listed.
+  if (/(based|located|residing|living|reside|live) in (any|one) of (these|the following|the listed) countr/i.test(q)) {
+    const us = opts.find((o) => /^(united states( of america)?|usa|u\.?s\.?a?\.?)$/i.test(o)) ?? opts.find((o) => /united states|\busa\b/i.test(o));
+    if (us) return { value: us };
+    // The list is not shown (combobox): it is a "Are you based in one of the countries we hire in?" yes/no and he is in the U.S.
+    if (yesNo(opts) || !opts.length) return { value: "Yes" };
+  }
+  // Currently based in a specific city outside Connecticut (Los Angeles, Austin, …) is a fact about where he lives today:
+  // answer Yes only when the question also offers relocation; otherwise it is his call.
+  if (/\b(currently|presently)\b[^?]{0,20}\b(based|located|living|residing|reside|live)\b[^?]{0,10}\b(in|near|within)\b/i.test(q) && !/relocat|willing|open to|or be willing/i.test(q) && !HOME_AREA.test(q) && !US_MARK.test(q) && !(NON_US.test(q) && !US_MARK.test(q)) && /\b(in|near|within)\s+[A-Z][a-z]+/.test(q) && !/united states|\bU\.?S\.?\b|any of|following|these/i.test(q)) {
+    return { leave: true, reason: "currently based in a specific city outside Connecticut" };
+  }
   // ATS #1 / B17: commute questions. "commute … or relocate" -> Yes (he will relocate within the U.S.).
   if (/commut/i.test(q)) {
     if (/relocat/i.test(q)) return { value: "Yes" };
     if (HOME_AREA.test(q)) return { value: "Yes" };
     // A named onsite site outside Connecticut: his call (distance, schedule).
-    if (/\b(to|of|in|near|from) (the )?[A-Z][a-zA-Z.]+/.test(q)) return { leave: true, reason: "commute to a far onsite location" };
+    // He is open to relocating / commuting anywhere in the U.S. (approved), so a named onsite site is Yes.
+    if (/\b(to|of|in|near|from) (the )?[A-Z][a-zA-Z.]+/.test(q) && !(NON_US.test(q) && !US_MARK.test(q))) return { value: "Yes" };
   }
 
   // B19: "If located in the US, in what city and state do you reside?" -> a place, not "Yes".
@@ -247,12 +273,17 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
     if (salary) return { value: salary };
   }
 
-  // B9: how did you hear -> the company's careers site / job board option, else Other.
-  if (opts.length && /how did you (first )?(hear|find|learn)|hear about (us|this)|learn about .{0,40}(employer|role|job|position|us)|^source$|referral source/i.test(q)) {
-    const site = opts.find((o) => /career(s)? (site|page|website)|company (website|site|page)|job board|careers? website|corporate website|\bwebsite\b/i.test(o));
-    const board = opts.find((o) => /job (board|site|posting)|online (job|posting)/i.test(o));
-    const other = opts.find((o) => /^other\b/i.test(o));
-    return site ? { value: site } : board ? { value: board } : other ? { value: other } : null;
+  // B9: how did you hear -> LinkedIn, else a job board / careers-site option, else a web/search source, else Other.
+  if (/how did you (first )?(hear|find|learn)|hear about (us|this|the)|learn about .{0,40}(employer|role|job|position|us)|where did you (first )?(hear|find|see|learn)|^source$|referral source/i.test(q) && !/\breferr(ed|al)\b.*\b(by|employee)\b/i.test(q.replace(/referral source/i, ""))) {
+    if (!opts.length) return { value: "LinkedIn" };
+    const pickOpt = (re: RegExp) => opts.find((o) => re.test(o));
+    const value =
+      pickOpt(/linkedin/i) ??
+      pickOpt(/job (board|site|posting)|online (job|posting)|indeed|glassdoor|ziprecruiter|handshake/i) ??
+      pickOpt(/career(s)? (site|page|website)|company (website|site|page)|careers? website|corporate website|\bwebsite\b/i) ??
+      pickOpt(/internet|online|web ?search|google|search engine|social media/i) ??
+      pickOpt(/^other\b/i);
+    return value ? { value } : null;
   }
 
   // B11/B12/B27: location / country dropdowns -> US / Connecticut option, else Other when every option is abroad.

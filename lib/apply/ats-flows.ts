@@ -6,7 +6,7 @@ import { planForm, savedValue, type FormQuestion } from "@/lib/apply/plan";
 import { ruleAnswer } from "@/lib/profile/rules";
 import { matchOption } from "@/lib/profile/answer-catalog";
 import { hasVerificationChallenge, verificationMissed, type ApplyRequest, type ApplyResult } from "@/lib/apply/browser";
-import { challengeResult } from "@/lib/apply/challenge";
+import { blockedResult, challengeResult } from "@/lib/apply/challenge";
 import { parseResumeText } from "@/lib/resume/parse-text";
 
 /** Proof screenshots are off by default (they cost seconds per step); APPLY_PROOF=1 turns them back on for debugging. */
@@ -806,6 +806,10 @@ export async function applyWorkday(page: Page, request: ApplyRequest): Promise<A
   if (!found) {
     const text = (await page.locator("body").innerText().catch(() => "")).slice(0, 3000);
     const closed = /doesn'?t exist|no longer (available|accepting|open)|job (posting )?(is )?(closed|filled|removed)|page not found/i.test(text);
+    // A Cloudflare / WAF check page in front of the posting is a block (Skipped), not a broken form (Failed).
+    if (!closed && /just a moment|security check|performing security verification|checking your browser|access denied|request could not be satisfied|attention required|verify you are human/i.test(`${await page.title().catch(() => "")} ${text}`)) {
+      return blockedResult(null, "The career site blocked the application form (Cloudflare check page). Status: blocked. Open the original job link to apply.");
+    }
     return { status: "failed", missing: [], proofNote: null, screenshotPath: null, error: closed ? "This job posting is closed or was removed by the employer." : "The Workday page has no Apply button (the posting may be closed). Open the original job link." };
   }
   // Cookie banners (Interpublic/Omnicom) can intercept a normal click even after the Apply button is visible.
@@ -813,7 +817,8 @@ export async function applyWorkday(page: Page, request: ApplyRequest): Promise<A
   await apply.click({ force: true });
   await dismissWorkdayNotices(page).catch(() => undefined);
   const manual = page.locator("[data-automation-id='applyManually']").first();
-  if (await manual.isVisible({ timeout: 8000 }).catch(() => false)) await manual.click();
+  // Short timeout and no throw: some tenants re-render here, and the waits below handle whichever step shows next.
+  if (await manual.isVisible({ timeout: 8000 }).catch(() => false)) await manual.click({ timeout: 8000 }).catch(() => manual.click({ force: true, timeout: 4000 }).catch(() => undefined));
   // Serverless Chromium renders slower: wait for whichever comes first (account wall, sign-in, or the first form step).
   await page
     .locator(

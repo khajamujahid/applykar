@@ -8,12 +8,12 @@ test.beforeEach(async ({ page }) => {
   await expect(page).toHaveURL(/\/feed|\/onboarding|\/applications/);
 });
 
-test("applications: tabs, search, tailored link, no View proof, captcha Open & finish", async ({ page }) => {
+test("applications: tabs, search, tailored link, no View proof, captcha Finish application", async ({ page }) => {
   await page.goto("/applications");
   await expect(page.getByText("Captcha Corp").filter({ visible: true }).first()).toBeVisible();
   await expect(page.getByText("View proof")).toHaveCount(0);
-  // Captcha row offers Open & finish.
-  await expect(page.getByRole("link", { name: /Open & finish/ }).filter({ visible: true }).first()).toBeVisible();
+  // Captcha row offers Finish application.
+  await expect(page.getByRole("link", { name: /Finish application/ }).filter({ visible: true }).first()).toBeVisible();
   // Tailored resume link on the row that has one, and it opens the resume tab.
   const tailored = page.getByRole("link", { name: "Tailored resume" }).filter({ visible: true }).first();
   await expect(tailored).toBeVisible();

@@ -167,7 +167,7 @@ export function matchAnswerKey(label: string, answers: AnswerRecord[] = []): str
   return best?.key ?? null;
 }
 
-const DECLINE_RE = /prefer not|decline|don['’]?t wish|do not wish|not wish to|choose not|not to (say|answer|disclose|self|declare)|do not want|don['’]?t want|rather not|not disclose|wish to declare/i;
+export const DECLINE_RE = /prefer not|decline|don['’]?t wish|do not wish|not wish to|choose not|not to (say|answer|disclose|self|declare)|do not want|don['’]?t want|rather not|not disclose|wish to declare/i;
 
 /** Pick the form option that corresponds to a saved answer (exact, yes/no, decline-to-answer, alternatives, containment). */
 export function matchOption(value: string, options: string[]): string | null {

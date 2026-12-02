@@ -8,7 +8,7 @@ const CHALLENGE_RE =
   /verification challenge|hcaptcha|\brecaptcha\b|turnstile|bot check|\bcaptcha\b|will not bypass|attention required|sorry, you have been blocked|place the correct animal|fits the grid pattern|prove you are (a )?(real )?person|type ['"]?real['"]? (below|here)/i;
 
 const BLOCKED_RE =
-  /status:\s*blocked|cloudfront or waf|refused the automated browser|403 error|request could not be satisfied|cf-error|access denied|verification required|slide right to secure|unusual activity from your (device|network)|datadome/i;
+  /status:\s*blocked|cloudfront or waf|refused the automated browser|403 error|request could not be satisfied|cf-error|access denied|verification required|slide right to secure|unusual activity from your (device|network)|datadome|just a moment\.\.\.|performing security verification|checking your browser before|security check\s+support id/i;
 
 /** Typed anti-bot fields such as "type Real below to prove you are a person". Never auto-fill these. */
 export function isTypedHumanCheck(text: string): boolean {

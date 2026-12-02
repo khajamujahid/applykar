@@ -40,7 +40,7 @@ describe("answer rules (tester bugs)", () => {
   });
   it("relocation, commute and place answers", () => {
     expect(ans("This role requires working onsite in Pleasanton, CA five days per week. Are you currently located within reasonable commuting distance of Pleasanton, or are you willing to relocate before your start date?", ["Yes", "No"])).toEqual({ value: "Yes" });
-    expect(ans("This role requires being on site. Will you be able to commute to the Ft. Meade, Maryland area?", ["Yes", "No"])).toMatchObject({ leave: true });
+    expect(ans("This role requires being on site. Will you be able to commute to the Ft. Meade, Maryland area?", ["Yes", "No"])).toEqual({ value: "Yes" });
     expect(ans("Which available location(s) on the posting are you open to relocating to? Type city and states below (e.g. Palmdale, CA).")).toEqual({ value: "Open to relocate anywhere in the US" });
     expect(ans("If located in the US, in what city and state do you reside?")).toEqual({ value: "New Haven, Connecticut" });
     expect(ans("Current Location", ["Canada - Ontario", "US - California", "US - Connecticut"])).toEqual({ value: "US - Connecticut" });
@@ -49,7 +49,7 @@ describe("answer rules (tester bugs)", () => {
   });
   it("maps citizenship and referral options", () => {
     expect(ans("Are you a U.S. citizen or permanent resident?", ["U.S. Citizen", "Lawful Permanent Resident", "Other"])).toEqual({ value: "Lawful Permanent Resident" });
-    expect(ans("How did you hear about us?", ["Career Page", "Referral", "LinkedIn"])).toEqual({ value: "Career Page" });
+    expect(ans("How did you hear about us?", ["Career Page", "Referral", "LinkedIn"])).toEqual({ value: "LinkedIn" });
     expect(matchOption("No", ["I have not previously been employed at Affirm", "I have been employed at Affirm as a full-time employee"])).toBe("I have not previously been employed at Affirm");
   });
   it("picks the tightest overlapping years band", () => {

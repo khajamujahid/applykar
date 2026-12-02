@@ -186,7 +186,8 @@ async function upsertNormalized(company: CompanyRow, slugPrefix: string, normali
           dedupeKey: sql`excluded.dedupe_key`,
           raw: sql`excluded.raw`,
           lastSeenAt: new Date(),
-          staleAt: null,
+          // A job the apply bot found closed stays out of the feed even if the source still lists it.
+          staleAt: sql`CASE WHEN EXISTS (SELECT 1 FROM applications a WHERE a.job_id = jobs.id AND 'Posting closed' = ANY(a.missing)) THEN jobs.stale_at ELSE NULL END`,
           titleRelevant: sql`excluded.title_relevant`,
         },
       });

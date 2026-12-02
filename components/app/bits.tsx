@@ -98,7 +98,7 @@ export function OpenFinishLink({ href, compact = false }: { href: string; compac
       }
     >
       <ExternalLink className={compact ? "size-3.5" : "size-4"} />
-      Open & finish
+      Finish application
     </a>
   );
 }

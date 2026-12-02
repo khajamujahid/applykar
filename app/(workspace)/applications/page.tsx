@@ -9,11 +9,12 @@ import { listApplied } from "@/lib/services/applied";
 
 export const dynamic = "force-dynamic";
 
-const TABS: { key: string; label: string; statuses?: ApplicationStatus[] }[] = [
+const TABS: { key: string; label: string; statuses?: ApplicationStatus[]; captcha?: boolean }[] = [
   { key: "all", label: "All" },
   { key: "applied", label: "Applied", statuses: ["applied", "interview"] },
   { key: "applying", label: "Applying", statuses: ["queued", "applying", "ready_for_review"] },
-  { key: "needs_info", label: "Needs info", statuses: ["needs_info"] },
+  { key: "captcha", label: "Needs you: captcha", statuses: ["needs_info"], captcha: true },
+  { key: "needs_info", label: "Needs info", statuses: ["needs_info"], captcha: false },
   { key: "failed", label: "Failed", statuses: ["failed"] },
   { key: "skipped", label: "Skipped", statuses: ["skipped"] },
 ];
@@ -44,15 +45,19 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
   const [all, found] = await Promise.all([listApplied(profile.id), q.trim() ? listApplied(profile.id, q) : null]);
   const rows = all;
   const count = (s: ApplicationStatus[]) => rows.filter((r) => s.includes(r.status)).length;
+  const captchaRows = rows.filter((r) => r.status === "needs_info" && needsCaptchaLabel(r.missing)).length;
   const stats = [
     { label: "Applied", value: count(["applied", "interview"]) },
     { label: "Applying", value: count(["queued", "applying", "ready_for_review"]) },
-    { label: "Needs info", value: count(["needs_info"]) },
+    { label: "Needs you: captcha", value: captchaRows },
+    { label: "Needs info", value: count(["needs_info"]) - captchaRows },
     { label: "Skipped", value: count(["skipped"]) },
   ];
   const tab = TABS.find((t) => t.key === status) ?? TABS[0];
   const pool = found ?? rows;
-  const visible = tab.statuses ? pool.filter((r) => tab.statuses!.includes(r.status)) : pool.filter((r) => r.status !== "withdrawn");
+  const visible = tab.statuses
+    ? pool.filter((r) => tab.statuses!.includes(r.status) && (tab.captcha === undefined || tab.captcha === needsCaptchaLabel(r.missing)))
+    : pool.filter((r) => r.status !== "withdrawn");
   const active = rows.some((r) => r.status === "queued" || r.status === "applying");
   const tabHref = (key: string) => {
     const params = new URLSearchParams();
@@ -69,7 +74,7 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
           <h1 className="text-[24px] font-semibold tracking-tight">Applications</h1>
           <AppliedSearch initial={q} />
         </div>
-        <div className="mt-5 grid grid-cols-2 gap-4 md:grid-cols-4">
+        <div className="mt-5 grid grid-cols-2 gap-4 md:grid-cols-5">
           {stats.map((s) => (
             <div key={s.label} className="rounded-xl border border-border bg-white px-5 py-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
               <p className="text-[13px] text-[#3f3e55]">{s.label}</p>

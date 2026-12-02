@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { Browser } from "playwright-core";
 import { getDb } from "@/lib/db/client";
 import { applications, jobDetails, jobs, companies, ownerSettings, profiles, tailoredResumes, applyRuns } from "@/lib/db/schema";
@@ -378,16 +378,26 @@ export async function processApplication(
       }
       if (isHumanChallenge(result.error, result.proofNote, result.missing)) {
         const where = result.error?.match(/captcha (before submit|after Submit was clicked) \(([^)]*)\)/);
-        return needsYou(`Needs you: captcha${where ? ` (${where[1]}: ${where[2]})` : ""}. Open the job and finish it yourself. Applykar will not bypass it.`, {
+        // Counted separately from Skipped: the answers and tailored resume are saved on the application, and the
+        // Applications page offers "Finish application" (the job's apply page) so he only ticks the captcha and submits.
+        await addEvent(app.id, "needs_captcha", `Needs you: captcha${where ? ` (${where[1]}: ${where[2]})` : ""}. Your answers and tailored resume are saved. Press "Finish application", tick the captcha and submit. Applykar will not bypass it (${secs()}).`, {
           ...common,
+          status: "needs_info",
           missing: [CAPTCHA_MISSING],
           proofNote: result.proofNote ?? "Needs you: captcha. Open the job and finish it yourself. Applykar will not bypass it.",
         });
+        return "needs_info";
       }
       if (result.status === "skipped" && result.missing.length) {
         const saved = await rememberQuestions(app.profileId, result.missing).catch(() => 0);
         if (saved) await addEvent(app.id, "saved_questions", `Added ${saved} new question${saved > 1 ? "s" : ""} to your saved answers (Profiles) to fill once`).catch(() => undefined);
         return needsYou(`Needs ${result.missing.length} answer${result.missing.length > 1 ? "s" : ""} your resume can't answer.`, { ...common, missing: result.missing.slice(0, 20) });
+      }
+      if (/closed or was removed/i.test(result.error ?? "")) {
+        // The employer closed it: take it out of the feed so it is never picked again, and move on (not a failure).
+        await getDb().update(jobs).set({ staleAt: new Date() }).where(and(eq(jobs.id, job.id), isNull(jobs.staleAt))).catch(() => undefined);
+        await addEvent(app.id, "skipped", `Skipped: this job posting is closed or was removed by the employer, so it was taken out of your feed (${secs()}).`, { ...common, status: "skipped", missing: ["Posting closed"] });
+        return "skipped";
       }
       await addEvent(app.id, "failed", `${(result.error ?? "The form could not be completed").slice(0, 200)} (${secs()})`, { ...common, status: "failed", missing: result.missing.slice(0, 20) });
       return "failed";
@@ -465,6 +475,7 @@ export async function drainQueue(
     await autoQueue().catch((error: unknown) => console.error("autoQueue", error instanceof Error ? error.message : error));
   }
   const ids = options.ids ? [...options.ids] : null;
+  const allIds = options.ids ? [...options.ids] : null;
   // One browser for all lanes; memoise the promise so parallel lanes never launch (and unpack) Chromium twice.
   let browserP: Promise<Browser> | null = null;
   const shared = () =>
@@ -522,9 +533,18 @@ export async function drainQueue(
     const { autoQueue } = await import("@/lib/apply/auto-pick");
     await autoQueue().catch(() => undefined);
   }
+  const secret = process.env.WORKER_SECRET || process.env.CRON_SECRET;
+  if (allIds) {
+    // A targeted batch hands the rest of its own ids to a fresh run (never tops the queue up with other jobs).
+    const left = allIds.length ? await getDb().execute(sql`SELECT id FROM applications WHERE status = 'queued' AND id = ANY(${allIds}::uuid[])`) : { rows: [] };
+    const leftIds = (("rows" in left ? left.rows : left) as { id: string }[]).map((r) => r.id);
+    if (leftIds.length && secret && options.origin) {
+      await fetch(`${options.origin}/api/apply/run`, { method: "POST", headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" }, body: JSON.stringify({ ids: leftIds }), signal: AbortSignal.timeout(5_000) }).catch(() => undefined);
+    }
+    return processed;
+  }
   const remaining = await getDb().execute(sql`SELECT 1 FROM applications WHERE status = 'queued' LIMIT 1`);
   const rows = "rows" in remaining ? remaining.rows : remaining;
-  const secret = process.env.WORKER_SECRET || process.env.CRON_SECRET;
   if ((rows as unknown[]).length && secret && options.origin) {
     await fetch(`${options.origin}/api/apply/run`, { method: "POST", headers: { authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(5_000) }).catch(() => undefined);
   }

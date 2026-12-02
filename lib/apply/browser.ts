@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "playwright";
 import type { AnswerRecord } from "@/lib/domain";
-import { matchOption } from "@/lib/profile/answer-catalog";
+import { DECLINE_RE, matchOption } from "@/lib/profile/answer-catalog";
 import { planForm, type Applicant, type AutoAnswerer, type FormQuestion } from "@/lib/apply/plan";
 import { assertApplyHost, type ApplySource } from "@/lib/apply/hosts";
 import { blockedResult, challengeResult, isTypedHumanCheck } from "@/lib/apply/challenge";
@@ -69,7 +69,7 @@ async function pageText(page: Page): Promise<string> {
 }
 
 const BLOCKED_PAGE_RE =
-  /403 error|request could not be satisfied|attention required|cf-error|access denied|sorry, you have been blocked|verification required|slide right to secure|unusual activity from your (device|network)|datadome/i;
+  /403 error|request could not be satisfied|attention required|cf-error|access denied|sorry, you have been blocked|verification required|slide right to secure|unusual activity from your (device|network)|datadome|just a moment\.\.\.|performing security verification|checking your browser before|security check\s+support id/i;
 
 /** True when a visible CAPTCHA / bot-check puzzle is on the page. Invisible badges are ignored. */
 export let lastChallenge = "";
@@ -165,15 +165,13 @@ async function isDropdown(page: Page, id: string): Promise<boolean> {
 function choiceMismatch(shown: string, answer: { id: string; value: string }): boolean {
   if (!shown) return false;
   if (answer.id.startsWith('[data-applykar-q="c')) return !sameChoice(shown, answer.value);
-  const DECLINE = /prefer not|decline|not (to )?(disclose|answer|say|specify)|don'?t wish|do not wish|choose not|rather not/i;
-  return DECLINE.test(answer.value) && !DECLINE.test(shown);
+  return DECLINE_RE.test(answer.value) && !DECLINE_RE.test(shown);
 }
 
 function sameChoice(shown: string, value: string): boolean {
   const low = (x: string) => x.toLowerCase().replace(/\s+/g, " ").trim();
   // Any decline wording counts as the same answer ("Prefer not to say" vs "Choose not to disclose").
-  const DECLINE = /prefer not|decline|not (to )?(disclose|answer|say|specify)|don'?t wish|do not wish|choose not|rather not/i;
-  if (shown && DECLINE.test(shown) && DECLINE.test(value)) return true;
+  if (shown && DECLINE_RE.test(shown) && DECLINE_RE.test(value)) return true;
   const head = low(value.split(",")[0] ?? "");
   // Location pickers rewrite "Austin, Texas, United States" as "Austin, TX": the city is enough.
   return Boolean(shown) && (low(shown) === low(value) || (low(value).length >= 3 && low(shown).includes(low(value))) || (value.includes(",") && head.length >= 3 && low(shown).includes(head)));

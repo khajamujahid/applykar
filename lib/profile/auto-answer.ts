@@ -206,10 +206,13 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
   if (/start-?up|small (engineering )?team|early[- ]stage/i.test(q) && !options.length && !/start-?up|early[- ]stage|founding/i.test(corpus)) return null;
   if (/reason(s)? for leaving|why (are|did) you (leav|look)/i.test(q) && !options.length) return "Looking for a role where I can take on new challenges and keep growing while contributing my experience.";
   if (/^references?\b/i.test(q) && !options.length) return "Available upon request.";
-  if (/what attracted you|why (do you want|are you interested|would you like) to (work|join)|why (this|our) (role|position|company)|why are you interested in (this|the|our)/i.test(q) && !options.length) {
-    const ex = bestBullets(q, ctx, 1)[0];
+  if (/what attracted you|why (do you want|are you interested|would you like|are you applying|did you apply)|why (this|our|us|the)\b|why .{0,30}(role|position|company|team|join)|what (interests|excites|draws) you|interest in (this|the|our|working)/i.test(q) && !options.length) {
+    const ex = bestBullets(`${q} ${ctx.job?.title ?? ""}`, ctx, 1)[0];
     const skills = found.slice(0, 3).join(", ");
-    return `The role lines up closely with my background${skills ? ` in ${skills}` : ""}${ex ? `: as ${/^[aeiou]/i.test(ex.role) ? "an" : "a"} ${ex.role} at ${ex.company}, I ${sentence(ex.text)}` : ""}. I'm excited to bring that experience to the team and keep growing with it.`.slice(0, 1200);
+    const title = ctx.job?.title?.trim();
+    const company = ctx.job?.companyName?.trim();
+    const what = title && company ? `the ${title} role at ${company}` : title ? `the ${title} role` : company ? `the opportunity at ${company}` : "this role";
+    return `I'm interested in ${what} because it lines up closely with my background${skills ? ` in ${skills}` : ""}${ex ? `: as ${/^[aeiou]/i.test(ex.role) ? "an" : "a"} ${ex.role} at ${ex.company}, I ${sentence(ex.text)}` : ""}. I'm excited to bring that experience to the team and keep growing with it.`.slice(0, 1200);
   }
   // "Current (Most Recent) Job Title": drop the parenthetical before matching.
   const qp = q.replace(/\s*\([^)]*\)/g, "");
@@ -315,6 +318,8 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     // Unknown dropdown: the option that the resume supports most, never a guess between unrelated choices.
     const supported = options.filter((o) => o.trim().length > 2 && mentions(corpus, o.trim()));
     if (supported.length === 1) return supported[0]!;
+    // Several options on the resume ("Which have you used hands-on in production?"): the one with the most years.
+    if (supported.length > 1 && !yesNoQ) return [...supported].sort((a, b) => skillYears(b.trim(), ctx) - skillYears(a.trim(), ctx))[0]!;
     // "Select all that apply" with nothing on the resume: the explicit none option when there is one.
     if (!supported.length && /select all|all that apply|any of the following|which of (these|the following)|^which .{0,60}(have you used|do you use|have you worked with)/i.test(q)) return options.find((o) => /^(none|n\/?a|not applicable|i do not have)/i.test(o.trim())) ?? null;
     if (yesNoQ && kind === "choice") return null;
@@ -332,7 +337,7 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     if (picks.length) return picks.map((p) => `- ${p.text.replace(/\.$/, "")} (${p.role}, ${p.company})`).join("\n").slice(0, 1200);
   }
   // Free text from resume bullets only for open-ended prompts (never for short factual fields).
-  if (q.length > 25 && /\b(tell|describe|explain|why|how|example|share|walk|summar|what (experience|project|have you|did you|was your)|experience (with|in|using))/i.test(q)) {
+  if (q.length > 25 && /\b(tell|describe|explain|why|how|example|share|walk|summar|what (experience|project|have you|did you|was your)|experience (with|in|using)|what (is|was|are|were) (a|an|the|your)\b.{0,60}\b(project|accomplish|achiev|challeng|proud|impact|strength|contribution)|what made|proud|exciting|excited|accomplish|achievement|significant impact|biggest|most (challenging|rewarding)|tell us|about yourself|additional information|anything else)/i.test(q)) {
     const picks = bestBullets(q, ctx, 2);
     if (!picks.length) return null;
     const [a, b] = picks;
