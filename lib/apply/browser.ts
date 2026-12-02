@@ -297,11 +297,19 @@ async function fillControl(page: Page, id: string, value: string, label?: string
     }
     await control.fill(value).catch(() => undefined);
     const typed = page.locator(optionSel).first();
-    let listed = await typed.waitFor({ timeout: 2_500 }).then(() => true).catch(() => false);
+    // Serverless Chromium + a remote suggestions API (Greenhouse location) can take several seconds: wait longer.
+    let listed = await typed.waitFor({ timeout: 6_000 }).then(() => true).catch(() => false);
     // Location autocompletes (Rippling) find nothing for "Austin, Texas, United States": search the city alone.
     if (!listed && value.includes(",")) {
       await control.fill(value.split(",")[0]!.trim()).catch(() => undefined);
-      listed = await typed.waitFor({ timeout: 3_000 }).then(() => true).catch(() => false);
+      listed = await typed.waitFor({ timeout: 6_000 }).then(() => true).catch(() => false);
+    }
+    // Some widgets only search on real key presses: clear and type the city key by key.
+    if (!listed) {
+      const city = value.split(",")[0]!.trim();
+      await control.fill("").catch(() => undefined);
+      await control.pressSequentially(city, { delay: 70 }).catch(() => undefined);
+      listed = await typed.waitFor({ timeout: 8_000 }).then(() => true).catch(() => false);
     }
     if (listed) {
       const after = (await page.locator(optionSel).allInnerTexts().catch(() => [] as string[])).map((t) => t.replace(/\s+/g, " ").trim());
