@@ -264,6 +264,8 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   if (/availab\w*\s+date|date of availab|earliest availab|availab\w*\s+(to|for)\s+(begin|start)/i.test(q) && !/government|previous|employment (start|end)/i.test(q) && !opts.length) return { value: today() };
   // B16: start date is "Immediately" (his saved availability), never a date two weeks out.
   if (/date available|available start|start date|when can you (start|begin)|earliest (start|available)|date you (can|could) (start|begin)/i.test(q) && !/government|previous|employment (start|end)/i.test(q) && !opts.length) {
+    // A field literally called "... date" is a date picker: today's date means "available now".
+    if (/\bdate\b/i.test(q) && q.replace(/[*:]/g, "").trim().length <= 30) return { value: today() };
     return { value: saved("availability") ?? "Immediately" };
   }
   // B15: a startup / small-team story would mislabel Optum/Staples/BMW (not startups); he writes this one.

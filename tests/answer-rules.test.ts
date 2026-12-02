@@ -45,7 +45,7 @@ describe("answer rules (tester bugs)", () => {
     expect(ans("If located in the US, in what city and state do you reside?")).toEqual({ value: "New Haven, Connecticut" });
     expect(ans("Current Location", ["Canada - Ontario", "US - California", "US - Connecticut"])).toEqual({ value: "US - Connecticut" });
     expect(ans("What is your current location", ["Bangalore", "Delhi / Gurgaon", "Mumbai", "Other"])).toEqual({ value: "Other" });
-    expect(ans("Date Available")).toEqual({ value: "Immediately" });
+    expect((ans("Date Available") as { value: string }).value).toMatch(/^\d\d\/\d\d\/\d{4}$/);
   });
   it("maps citizenship and referral options", () => {
     expect(ans("Are you a U.S. citizen or permanent resident?", ["U.S. Citizen", "Lawful Permanent Resident", "Other"])).toEqual({ value: "Lawful Permanent Resident" });

@@ -341,7 +341,7 @@ async function fillControl(page: Page, id: string, value: string, label?: string
   const t1 = Date.now();
   await control.fill(value).catch((e) => dbg(`fill err ${String(e).slice(0, 200)}`));
   dbg(`fill ${Date.now() - t1}ms`);
-  const current = await control.inputValue().catch(() => "");
+  const current = await control.inputValue({ timeout: 2_000 }).catch(() => "");
   if (!sameValue(current, value) && label) {
     // Generated ids (BambooHR "FabricTextField-91") change on re-render; find the field by its label instead.
     const byLabel = page.getByLabel(label.replace(/\s*\*$/, ""), { exact: false }).first();
@@ -349,7 +349,7 @@ async function fillControl(page: Page, id: string, value: string, label?: string
       if (sameValue(await byLabel.inputValue({ timeout: 1_000 }).catch(() => ""), value)) { dbg("filled by label"); return; }
     }
   }
-  if (!sameValue(await control.inputValue().catch(() => ""), value)) {
+  if (!sameValue(await control.inputValue({ timeout: 2_000 }).catch(() => ""), value)) {
     dbg(`value mismatch "${current}"`);
     await control.fill("").catch(() => undefined);
     // #41: masked inputs ignore fill(""); select all and delete so typing never appends to a stale value.
@@ -360,7 +360,10 @@ async function fillControl(page: Page, id: string, value: string, label?: string
     const clicked = await control.click({ timeout: 2_000 }).then(() => true).catch(() => false);
     const focused = clicked && (await control.evaluate((el: Element) => el === document.activeElement).catch(() => false));
     if (focused) await control.pressSequentially(value, { delay: 0, timeout: 4_000 }).catch(() => undefined);
-    else dbg("not focusable; skipped typing");
+    else {
+      dbg("not focusable; skipped typing");
+      if (process.env.APPLY_DEBUG) dbg(`html ${(await control.evaluate((el: Element) => (el.parentElement?.parentElement?.outerHTML ?? el.outerHTML).slice(0, 900)).catch(() => ""))}`);
+    }
   }
 }
 
