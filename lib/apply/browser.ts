@@ -286,6 +286,7 @@ async function fillControl(page: Page, id: string, value: string, label?: string
     const texts = (await options.allInnerTexts().catch(() => [] as string[])).map((t) => t.replace(/\s+/g, " ").trim());
     // Short lists: pick directly. Long lists (countries) are filtered by typing first.
     const pick = texts.length && texts.length <= 25 ? matchOption(value, texts) : null;
+    if (process.env.APPLY_DEBUG) console.log(`  combo ${label}: value=${JSON.stringify(value)} listId=${listId} options=${texts.length} pick=${JSON.stringify(pick)}`);
     if (pick && texts.includes(pick)) {
       await options.nth(texts.indexOf(pick)).click({ timeout: 3_000 }).catch(() => undefined);
       return;

@@ -255,3 +255,13 @@ describe("securities licenses", () => {
     expect((rule("Have you ever maintained any licenses or registrations (e.g. Series 7, Series 63)? This excludes CPA/CFA.", ["Yes", "No"]) as { value: string }).value).toBe("No");
   });
 });
+
+describe("degree wording maps to the plain option", () => {
+  it("M.S. text matches Master's Degree and not the MBA", async () => {
+    const { matchOption } = await import("@/lib/profile/answer-catalog");
+    const opts = ["Associate's Degree", "Bachelor's Degree", "Master of Business Administration (M.B.A.)", "Master's Degree", "Other"];
+    expect(matchOption("Master of Science (M.S.)", opts)).toBe("Master's Degree");
+    expect(matchOption("B.Tech in Computer Science (May 2012)", opts)).toBe("Bachelor's Degree");
+    expect(matchOption("Master of Science (M.S.)", [])).toBe("Master of Science (M.S.)");
+  });
+});

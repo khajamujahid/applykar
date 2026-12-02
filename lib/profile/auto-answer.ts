@@ -229,7 +229,14 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     const degrees = (ctx.resume?.education ?? []).map((e) => e.degree || "");
     const level = degrees.some((d) => /doctor|ph\.?d/i.test(d)) ? "doctor|ph\\.?d" : degrees.some((d) => /master|m\.?s\b|mba/i.test(d)) ? "master|m\\.?s\\b|mba" : degrees.some((d) => /bachelor|b\.?s\b|b\.?tech|b\.?e\b/i.test(d)) ? "bachelor|b\\.?s\\b" : "";
     if (!level) return null;
-    if (!options.length) return degrees[0] ?? null;
+    if (!options.length) {
+      // Typed into a dropdown whose options load on open ("Degree"): the plain wording filters to the right option.
+      if (/^degree\b|degree (level|type)/i.test(q) && !/major|field|discipline|name/i.test(q)) {
+        if (level.startsWith("master")) return "Master's Degree";
+        if (level.startsWith("bachelor")) return "Bachelor's Degree";
+      }
+      return degrees[0] ?? null;
+    }
     const hits = options.filter((o) => new RegExp(level, "i").test(o));
     const mba = degrees.some((d) => /mba|business admin/i.test(d));
     // Prefer the plain "Master's Degree" / "Bachelor's Degree" wording over MBA, M.D., J.D. and "of Science in ..." lists.

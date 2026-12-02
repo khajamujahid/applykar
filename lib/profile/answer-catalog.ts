@@ -176,6 +176,12 @@ export function matchOption(value: string, options: string[]): string | null {
   // A lone checkbox ("By checking this box, I agree…") is ticked for an affirmative answer.
   if (opts.length === 1 && /^(yes|y|true|i agree|agree|accept|acknowledge)/i.test(value.trim())) return opts[0]!;
   const low = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+  // Degree wording: "Master of Science (M.S.)" -> a plain "Master's Degree" option, never the MBA / M.D. / J.D. entries.
+  const degreeLevel = /^(master of (science|arts|engineering)|master'?s?( degree)?|m\.?s\.?c?\.?)\b/i.test(value.trim()) ? "master" : /^(bachelor of (science|arts|technology|engineering)|bachelor'?s?( degree)?|b\.?tech|b\.?s\.?)\b/i.test(value.trim()) ? "bachelor" : null;
+  if (degreeLevel) {
+    const plain = opts.find((o) => new RegExp(`^${degreeLevel}('?s)?( degree)?$`, "i").test(o)) ?? opts.find((o) => new RegExp(`^${degreeLevel}\\b`, "i").test(o) && !/business admin|m\.?b\.?a|medicine|juris|engineer'?s/i.test(o));
+    if (plain) return plain;
+  }
   const alts = [value, ...value.split(/\s*(?:\/|;|\bor\b|–|—|\(|\))\s*/i)].map((s) => s.trim()).filter((s) => s.length > 0);
   for (const alt of alts) {
     const exact = opts.find((o) => low(o) === low(alt));
