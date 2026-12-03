@@ -3,13 +3,14 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
-import { CircleCheckBig, House, Mail, Menu, Settings, UserRound, X } from "lucide-react";
+import { CircleCheckBig, Clock, House, Mail, Menu, Settings, UserRound, X } from "lucide-react";
 
 const nav = [
   { href: "/feed", label: "Jobs", icon: House },
   { href: "/applications", label: "Applied", icon: CircleCheckBig },
   { href: "/profiles", label: "Profiles", icon: UserRound },
   { href: "/inbox", label: "Email integration", icon: Mail },
+  { href: "/recent", label: "Recent jobs", icon: Clock },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 
@@ -48,9 +49,16 @@ export function Shell({ email, profileName, children }: { email: string; profile
           <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-secondary-foreground">{profileName}</span>
           <span className="max-w-[200px] truncate">{email}</span>
         </div>
+        <Link
+          href="/recent"
+          className="ml-auto flex h-9 shrink-0 items-center gap-1 rounded-lg border border-border px-2.5 text-[12px] font-medium text-[#2f2496] hover:bg-muted md:hidden"
+        >
+          <Clock className="size-3.5" strokeWidth={1.8} />
+          Recent jobs
+        </Link>
         <button
           type="button"
-          className="ml-auto grid size-11 shrink-0 place-items-center rounded-lg text-[#2f2496] hover:bg-muted md:hidden"
+          className="grid size-11 shrink-0 place-items-center rounded-lg text-[#2f2496] hover:bg-muted md:hidden"
           aria-label={menuOpen ? "Close menu" : "Open menu"}
           aria-expanded={menuOpen}
           onClick={() => setMenuOpen((o) => !o)}

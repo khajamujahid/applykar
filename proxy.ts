@@ -2,7 +2,7 @@ import { isAllowedEmail } from "@/lib/auth-allowlist";
 import { NextResponse } from "next/server";
 import { auth } from "@/auth";
 
-const protectedPrefixes = ["/feed", "/applications", "/inbox", "/onboarding", "/profiles", "/settings"];
+const protectedPrefixes = ["/feed", "/applications", "/inbox", "/onboarding", "/profiles", "/settings", "/recent"];
 
 export default auth((request) => {
   const path = request.nextUrl.pathname;
@@ -20,5 +20,5 @@ export default auth((request) => {
 });
 
 export const config = {
-  matcher: ["/feed/:path*", "/applications/:path*", "/inbox/:path*", "/onboarding/:path*", "/profiles/:path*", "/settings/:path*", "/login"],
+  matcher: ["/feed/:path*", "/applications/:path*", "/inbox/:path*", "/onboarding/:path*", "/profiles/:path*", "/settings/:path*", "/recent/:path*", "/login"],
 };

@@ -301,17 +301,49 @@ async function reenableTransientBoards(): Promise<void> {
   }
 }
 
+// Recent jobs page: rows leaving `jobs` are copied (id, company, title, url, posted_at, us) into job_archive in the
+// same statement, so a posting is in exactly one table. Closed/duplicate rows are not archived. 30 days max.
+const ARCHIVE_DAYS = Number(process.env.INGEST_ARCHIVE_DAYS || 30);
+const ARCHIVE_MAX_ROWS = Number(process.env.INGEST_ARCHIVE_MAX_ROWS || 900_000); // ~0.3 KB/row => ~270 MB of the 1 GB free branch
+
+async function deleteExpired(where: string, params: string[]): Promise<void> {
+  await pool.query(
+    `WITH del AS (
+       DELETE FROM jobs j WHERE ${where}
+       RETURNING j.id, j.company_name, j.title, j.apply_url, j.posted_at, j.first_seen_at, j.us_scope, j.stale_at, j.duplicate_of
+     )
+     INSERT INTO job_archive (id, company, title, url, posted_at, us)
+     SELECT id, company_name, title, apply_url, COALESCE(posted_at, first_seen_at), us_scope <> 'non_us'
+     FROM del
+     WHERE stale_at IS NULL AND duplicate_of IS NULL
+       AND COALESCE(posted_at, first_seen_at) > now() - ${ARCHIVE_DAYS} * interval '1 day'
+     ON CONFLICT (id) DO NOTHING`,
+    params,
+  );
+}
+
+async function trimArchive(): Promise<void> {
+  await pool.query(`DELETE FROM job_archive WHERE posted_at < now() - ${ARCHIVE_DAYS} * interval '1 day'`);
+  // Row budget (deleted rows are reused but never shrink the file): drop the oldest rows beyond it.
+  await pool.query(
+    `DELETE FROM job_archive WHERE id IN (
+       SELECT id FROM job_archive ORDER BY posted_at DESC, id DESC
+       OFFSET ${ARCHIVE_MAX_ROWS}
+     )`,
+  );
+}
+
 async function maintain(force = false) {
   await pool.query(`UPDATE jobs SET posted_at = first_seen_at WHERE posted_at IS NULL`);
   // Per-source retain: HN comments stay 40 days; other sources follow retainDays (default 7).
   const JOBGETHER = `(company_name ILIKE 'jobgether%' OR apply_url ILIKE '%jobgether%' OR apply_url ILIKE '%lever.co/jobgether%')`;
-  await pool.query(
-    `DELETE FROM jobs j
-     WHERE COALESCE(posted_at, first_seen_at) < now() - (CASE WHEN j.source = 'hnhiring' THEN 40 ELSE $1 END) * interval '1 day'
+  await deleteExpired(
+    `COALESCE(posted_at, first_seen_at) < now() - (CASE WHEN j.source = 'hnhiring' THEN 40 ELSE $1 END) * interval '1 day'
        AND NOT ${JOBGETHER}
        ${LINKED}`,
     [String(retainDays)],
   );
+  await trimArchive();
   await pool.query(
     `DELETE FROM jobs j
      WHERE j.source = 'hnhiring' AND (j.title ~* 'no longer taking applications' OR j.company_name ~* 'no longer taking applications' OR j.company_name ~* '^update\\b')
@@ -384,8 +416,8 @@ async function maintain(force = false) {
   const mb = Number(rows[0].mb);
   if (force || (await liveJobs()) > MAX_JOBS || mb > HARD_MB) {
     console.log(`storage: ${mb}MB on disk, compacting to jobs posted within ${retainDays} days`);
-    await pool.query(
-      `DELETE FROM jobs j WHERE (stale_at IS NOT NULL OR (COALESCE(posted_at, first_seen_at) < now() - (CASE WHEN j.source = 'hnhiring' THEN 40 ELSE $1 END) * interval '1 day' AND NOT ${JOBGETHER})) ${LINKED}`,
+    await deleteExpired(
+      `(stale_at IS NOT NULL OR (COALESCE(posted_at, first_seen_at) < now() - (CASE WHEN j.source = 'hnhiring' THEN 40 ELSE $1 END) * interval '1 day' AND NOT ${JOBGETHER})) ${LINKED}`,
       [String(retainDays)],
     );
     await pool.query("VACUUM (ANALYZE) jobs").catch(() => undefined);

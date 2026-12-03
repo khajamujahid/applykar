@@ -431,3 +431,17 @@ export const applyRuns = pgTable("apply_runs", {
   requeued: integer("requeued").notNull().default(0),
   error: text("error"),
 });
+
+/** Slim history of jobs that aged out of `jobs` (7 days), kept up to 30 days for the Recent jobs page. */
+export const jobArchive = pgTable(
+  "job_archive",
+  {
+    id: uuid("id").primaryKey(),
+    company: text("company").notNull(),
+    title: text("title").notNull(),
+    url: text("url").notNull(),
+    postedAt: timestamp("posted_at", { withTimezone: true, mode: "date" }).notNull(),
+    us: boolean("us").notNull().default(true),
+  },
+  (table) => [index("job_archive_posted_idx").on(table.postedAt.desc(), table.id.desc())],
+);
