@@ -28,7 +28,9 @@ config({ path: ".env" });
 
 const MAX_MINUTES = Number(process.env.INGEST_MAX_MINUTES || 40);
 const CONCURRENCY = Number(process.env.INGEST_CONCURRENCY || 24);
-const DESC_CHARS = Number(process.env.INGEST_DESC_CHARS || 500);
+// Non-tech rows are only listed (title, company, link), so keep their stored description short; the US check and enrichment
+// still read the full text before it is cut. Leaves room for the board expansion + job_archive in the 1 GB free branch.
+const DESC_CHARS = Number(process.env.INGEST_DESC_CHARS || 240);
 const DESC_CHARS_RELEVANT = Number(process.env.INGEST_DESC_CHARS_RELEVANT || 2000);
 // Storage guard (Neon free branch = 1 GB). Deleted rows free space for reuse but never shrink the file, so the budget is
 // counted in live job rows; the physical size is only an emergency brake.
@@ -148,7 +150,8 @@ async function upsert(company: Company, normalized: NormalizedJob[]): Promise<{ 
       source_url: job.sourceUrl === job.applyUrl ? null : job.sourceUrl,
       // Null dates are backfilled from first_seen_at after insert so late polls do not look brand new.
       posted_at: job.postedAt?.toISOString() ?? null,
-      content_hash: sha256(`${job.title}|${job.locationRaw ?? ""}|${job.applyUrl}|${description.slice(0, descCap)}|${enriched.salary.min ?? ""}`).slice(0, 16),
+      // hash on the old 500-char cut for non-tech rows so shortening DESC_CHARS does not rewrite every stored row at once
+      content_hash: sha256(`${job.title}|${job.locationRaw ?? ""}|${job.applyUrl}|${description.slice(0, descCap === DESC_CHARS ? 500 : descCap)}|${enriched.salary.min ?? ""}`).slice(0, 16),
       dedupe_key: dedupeKey({ companyName: displayCompanyName(job.source || company.source, company.slug, job.companyName || company.name), title: job.title, locationRaw: job.locationRaw, workplace: enriched.workplace }),
     });
   }
