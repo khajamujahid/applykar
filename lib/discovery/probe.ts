@@ -51,6 +51,17 @@ function json(body: string): unknown {
 
 const len = (value: unknown) => (Array.isArray(value) ? value.length : -1);
 
+/** The job API has no employer name; the public careers page <title> does ("StandardAero"). */
+async function oracleSiteName(slug: string): Promise<string | undefined> {
+  try {
+    const res = await fetch(boardEndpoints("oracle", slug).careersUrl, { headers: { "user-agent": "Mozilla/5.0 (compatible; ApplykarBoardDiscovery/1.0)" }, signal: AbortSignal.timeout(15_000) });
+    const title = /<title[^>]*>([^<]{2,120})<\/title>/i.exec(await res.text())?.[1]?.replace(/\s+/g, " ").replace(/\s*([-|]\s*)?(Global |External )?(Career Site|Careers?|Jobs?|Job Search|Candidate Experience)\b.*$/i, "").trim();
+    return title && !/^(oracle|candidate experience|careers?|jobs?|page not found|error|\d{3}\b)/i.test(title) ? title.slice(0, 200) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export type ProbeResult = { ok: boolean; jobs: number; retry?: boolean; name?: string };
 
 export async function probeBoard(source: IngestSource, slug: string): Promise<ProbeResult> {
@@ -128,7 +139,8 @@ export async function probeBoard(source: IngestSource, slug: string): Promise<Pr
       return typeof obj.totalCount === "number" ? { ok: true, jobs: obj.totalCount } : { ok: false, jobs: 0 };
     case "oracle": {
       const item = (Array.isArray(obj.items) ? obj.items[0] : null) as Record<string, unknown> | null;
-      return item && typeof item.TotalJobsCount === "number" ? { ok: true, jobs: item.TotalJobsCount } : { ok: false, jobs: 0 };
+      if (!item || typeof item.TotalJobsCount !== "number") return { ok: false, jobs: 0 };
+      return { ok: true, jobs: item.TotalJobsCount, name: item.TotalJobsCount > 0 ? await oracleSiteName(slug) : undefined };
     }
     case "teamtailor":
       return /<rss/i.test(res.body) ? { ok: true, jobs: (res.body.match(/<item>/g) ?? []).length } : { ok: false, jobs: 0 };

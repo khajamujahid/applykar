@@ -350,7 +350,9 @@ async function flush(): Promise<void> {
   if (!batch.length || DRY || blocked) return;
   const rows = batch.map((b) => {
     const urls = boardEndpoints(b.source, b.slug);
-    const pretty = b.name || (b.source === "workday" ? b.slug.split(".")[0] : b.slug).replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+    // path slugs: UKG Pro has no public employer name (tenant code), Oracle's host prefix is the tenant
+    const base = b.source === "workday" ? b.slug.split(".")[0] : b.source === "ultipro" ? b.slug.split("/")[1] : b.source === "oracle" ? b.slug.split(".")[0].split("-")[0].toUpperCase() : b.slug;
+    const pretty = b.name || (b.source === "ultipro" || b.source === "oracle" ? base : base.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()));
     return { name: pretty.slice(0, 200), slug: b.slug, source: b.source, careers_url: urls.careersUrl, api_url: urls.apiUrl, via: b.via, jobs: b.jobs };
   });
   const inserted = await q(
