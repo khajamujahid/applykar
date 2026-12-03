@@ -17,8 +17,8 @@ import { config } from "dotenv";
 import { existsSync, readFileSync, appendFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import pg from "pg";
-import type { BoardSource } from "../lib/domain";
-import { BOARD_SOURCES } from "../lib/domain";
+import type { IngestSource } from "../lib/domain";
+import { INGEST_SOURCES } from "../lib/domain";
 import { boardEndpoints } from "../lib/companies";
 import { extractBoards, nameSlugs, normaliseSlug, type BoardRef } from "../lib/discovery/extract";
 import { parseList } from "../lib/discovery/lists";
@@ -48,7 +48,7 @@ const stats: Record<string, number | string> = {};
 const bump = (name: string, by = 1) => (stats[name] = Number(stats[name] ?? 0) + by);
 
 function offer(ref: BoardRef, via: string): void {
-  if (!(BOARD_SOURCES as readonly string[]).includes(ref.source)) return;
+  if (!(INGEST_SOURCES as readonly string[]).includes(ref.source)) return;
   const k = key(ref.source, ref.slug);
   if (known.has(k) || rejected.has(k) || candidates.has(k)) return;
   candidates.set(k, { ...ref, via });
@@ -101,7 +101,7 @@ async function loadKnown(): Promise<string[]> {
 // ---------- source: postings ----------
 async function fromPostings(): Promise<void> {
   for (const row of await q<{ source: string; slug: string }>("SELECT source::text, slug FROM board_discovery WHERE status = 'candidate' LIMIT 50000"))
-    offer({ source: row.source as BoardSource, slug: row.slug }, "postings");
+    offer({ source: row.source as IngestSource, slug: row.slug }, "postings");
   const hosts = "greenhouse\\.io|lever\\.co|ashbyhq\\.com|smartrecruiters\\.com|workable\\.com|myworkdayjobs\\.com|icims\\.com|recruitee\\.com|bamboohr\\.com|breezy\\.hr|rippling\\.com|applytojob\\.com";
   const rows = await q<{ t: string }>(
     `SELECT DISTINCT substring(apply_url from '^https?://[^/?#]+(?:/[^/?#]+){0,2}') t FROM jobs WHERE apply_url ~ '(${hosts})'
@@ -194,13 +194,46 @@ async function fromGithub(names: Set<string>): Promise<void> {
 }
 
 // ---------- source: Common Crawl ----------
-const CC_QUERIES: [string, string][] = [
-  ["boards.greenhouse.io/*", "prefix"], ["job-boards.greenhouse.io/*", "prefix"], ["boards.eu.greenhouse.io/*", "prefix"],
-  ["jobs.lever.co/*", "prefix"], ["jobs.eu.lever.co/*", "prefix"], ["jobs.ashbyhq.com/*", "prefix"],
-  ["jobs.smartrecruiters.com/*", "prefix"], ["apply.workable.com/*", "prefix"], ["ats.rippling.com/*", "prefix"],
-  ["myworkdayjobs.com", "domain"], ["icims.com", "domain"], ["recruitee.com", "domain"], ["bamboohr.com", "domain"],
-  ["breezy.hr", "domain"], ["applytojob.com", "domain"],
+// The CDX query API (index.commoncrawl.org) mostly answers 504 for whole-domain queries, so read the public index files
+// directly: stream cluster.idx (~100 MB, one line per ~3,000 URLs, sorted by SURT key), keep the blocks whose key range
+// covers an ATS host, then byte-range read only those blocks from the cdx shards on data.commoncrawl.org.
+export const CC_SURT_PREFIXES = [
+  "io,greenhouse,boards)/", "io,greenhouse,job-boards)/", "co,lever,jobs)/", "com,ashbyhq,jobs)/", "com,smartrecruiters,jobs)/",
+  "com,smartrecruiters,careers)/", "com,workable,apply)/", "com,myworkdayjobs,", "com,icims,", "com,recruitee,", "com,bamboohr,",
+  "hr,breezy,", "com,applytojob,", "com,rippling,ats)/", "com,gem,jobs)/", "com,ultipro,", "com,oraclecloud,", "com,teamtailor,",
 ];
+
+async function ccBlocks(crawl: string): Promise<[string, number, number][]> {
+  const res = await fetch(`https://data.commoncrawl.org/cc-index/collections/${crawl}/indexes/cluster.idx`, {
+    headers: { "user-agent": "ApplykarBoardDiscovery/1.0" },
+    signal: AbortSignal.timeout(15 * 60_000),
+  });
+  if (!res.ok || !res.body) return [];
+  const blocks: [string, number, number][] = [];
+  const decoder = new TextDecoder();
+  let rest = "";
+  let prev = "";
+  let lastAdded = "";
+  const take = (line: string) => {
+    if (!line || line === lastAdded) return;
+    lastAdded = line;
+    const parts = line.split("\t");
+    if (parts.length >= 4) blocks.push([parts[1], Number(parts[2]), Number(parts[3])]);
+  };
+  for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+    const lines = (rest + decoder.decode(chunk, { stream: true })).split("\n");
+    rest = lines.pop() ?? "";
+    for (const line of lines) {
+      const surt = line.slice(0, line.indexOf(" "));
+      if (CC_SURT_PREFIXES.some((p) => surt.startsWith(p))) {
+        take(prev);
+        take(line);
+      }
+      prev = line;
+    }
+  }
+  return blocks;
+}
 
 async function fromCommonCrawl(): Promise<void> {
   const info = await fetchText("https://index.commoncrawl.org/collinfo.json");
@@ -212,26 +245,38 @@ async function fromCommonCrawl(): Promise<void> {
   }
   if (!crawls.length) return;
   const cursor = await getState<number>("cc_cursor", 1);
-  const picks = [crawls[0], crawls[1 + (cursor % (crawls.length - 1))], crawls[1 + ((cursor + 1) % (crawls.length - 1))]];
+  // newest crawl every day, plus one older crawl in rotation (new boards appear, old ones get re-checked after 30 days)
+  const picks = [...new Set([crawls[0], crawls[1 + (cursor % Math.max(1, Math.min(24, crawls.length - 1)))]])];
   stats.cc_crawls = picks.join(",");
-  const jobs: [string, string, string][] = picks.flatMap((crawl) => CC_QUERIES.map(([url, match]) => [crawl, url, match] as [string, string, string]));
-  const worker = async () => {
-    while (jobs.length && minutesLeft() > MAX_MINUTES * 0.45) {
-      const [crawl, url, match] = jobs.shift()!;
-      for (let page = 0; page < 30 && minutesLeft() > MAX_MINUTES * 0.45; page++) {
-        const qs = new URLSearchParams({ url, matchType: match, output: "json", fl: "url", page: String(page), filter: "status:200" });
-        const res = await fetchText(`https://index.commoncrawl.org/${crawl}-index?${qs}`, {}, 120_000);
-        if (res.status !== 200) break;
-        for (const line of res.text.split("\n")) {
+  const { gunzipSync: gunzip } = await import("node:zlib");
+  for (const crawl of picks) {
+    if (minutesLeft() < MAX_MINUTES * 0.6) break;
+    const blocks = await ccBlocks(crawl);
+    bump("cc_blocks", blocks.length);
+    let index = 0;
+    const worker = async () => {
+      while (index < blocks.length && minutesLeft() > MAX_MINUTES * 0.5) {
+        const [file, offset, length] = blocks[index++];
+        const res = await fetchText(`https://data.commoncrawl.org/cc-index/collections/${crawl}/indexes/${file}`, { headers: { range: `bytes=${offset}-${offset + length - 1}` } }, 120_000);
+        if ((res.status !== 206 && res.status !== 200) || !res.buf) continue;
+        let text = "";
+        try {
+          text = gunzip(res.buf).toString("utf8");
+        } catch {
+          continue;
+        }
+        for (const line of text.split("\n")) {
+          const surt = line.slice(0, line.indexOf(" "));
+          if (!CC_SURT_PREFIXES.some((p) => surt.startsWith(p))) continue;
           const m = line.match(/"url":\s*"([^"]+)"/);
           if (m) for (const ref of extractBoards(m[1])) offer(ref, "crawl");
         }
         bump("cc_pages");
       }
-    }
-  };
-  await Promise.all([worker(), worker(), worker()]);
-  await setState("cc_cursor", cursor + 2);
+    };
+    await Promise.all(Array.from({ length: 6 }, worker));
+  }
+  await setState("cc_cursor", cursor + 1);
 }
 
 // ---------- source: Workable public job search (companies hiring in the US right now) ----------
@@ -338,7 +383,7 @@ async function saveRejects(): Promise<void> {
   await q("DELETE FROM board_discovery WHERE status = 'rejected' AND checked_at < now() - interval '30 days'");
 }
 
-const NAME_TARGETS: BoardSource[] = ["greenhouse", "lever", "ashby", "workable", "recruitee", "breezy", "bamboohr", "jazzhr"];
+const NAME_TARGETS: IngestSource[] = ["greenhouse", "lever", "ashby", "workable", "recruitee", "breezy", "bamboohr", "jazzhr"];
 function nameCandidates(names: Iterable<string>, via: string): (BoardRef & { via: string })[] {
   const out: (BoardRef & { via: string })[] = [];
   const local = new Set<string>();

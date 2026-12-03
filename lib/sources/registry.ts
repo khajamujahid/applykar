@@ -1,4 +1,4 @@
-import type { BoardSource } from "@/lib/domain";
+import type { IngestSource } from "@/lib/domain";
 import { ashbyAdapter } from "@/lib/sources/ashby";
 import { greenhouseAdapter } from "@/lib/sources/greenhouse";
 import { leverAdapter } from "@/lib/sources/lever";
@@ -8,9 +8,10 @@ import { publicAdapters } from "@/lib/sources/public";
 import { smartrecruitersAdapter } from "@/lib/sources/smartrecruiters";
 import type { BoardAdapter, OptionalAdapter } from "@/lib/sources/types";
 import { workableAdapter } from "@/lib/sources/workable";
+import { gemAdapter, oracleAdapter, teamtailorAdapter, ultiproAdapter } from "@/lib/sources/feed-only";
 import { bamboohrAdapter, breezyAdapter, icimsAdapter, jazzhrAdapter, recruiteeAdapter, ripplingAdapter, workdayAdapter } from "@/lib/sources/more";
 
-export const boardAdapters: Record<BoardSource, BoardAdapter> = {
+export const boardAdapters: Record<IngestSource, BoardAdapter> = {
   greenhouse: greenhouseAdapter,
   lever: leverAdapter,
   ashby: ashbyAdapter,
@@ -23,9 +24,13 @@ export const boardAdapters: Record<BoardSource, BoardAdapter> = {
   breezy: breezyAdapter,
   rippling: ripplingAdapter,
   jazzhr: jazzhrAdapter,
+  gem: gemAdapter,
+  ultipro: ultiproAdapter,
+  oracle: oracleAdapter,
+  teamtailor: teamtailorAdapter,
 };
 
-export function getBoardAdapter(source: BoardSource): BoardAdapter {
+export function getBoardAdapter(source: IngestSource): BoardAdapter {
   return boardAdapters[source];
 }
 

@@ -2,9 +2,9 @@
  * Pulls ATS board identifiers (source + slug) out of arbitrary text: URLs in job postings, CSV/JSON lists,
  * Common Crawl URLs, READMEs. Slugs are normalised the same way the seed list stores them.
  */
-import type { BoardSource } from "@/lib/domain";
+import type { IngestSource } from "@/lib/domain";
 
-export type BoardRef = { source: BoardSource; slug: string; name?: string };
+export type BoardRef = { source: IngestSource; slug: string; name?: string };
 
 const RESERVED = new Set([
   "embed", "api", "jobs", "job", "v0", "v1", "v2", "search", "careers", "career", "www", "static", "assets", "apply",
@@ -15,7 +15,7 @@ const RESERVED = new Set([
   "posting-api", "job-board", "boards", "job-boards", "company", "companies", "postings", "s", "c", "u", "undefined", "null",
 ]);
 
-const PATTERNS: { source: BoardSource; re: RegExp; slug: (m: RegExpExecArray) => string | null }[] = [
+const PATTERNS: { source: IngestSource; re: RegExp; slug: (m: RegExpExecArray) => string | null }[] = [
   { source: "greenhouse", re: /(?:job-)?boards(?:\.eu)?\.greenhouse\.io\/embed\/job_board(?:\/js)?\?for=([A-Za-z0-9_-]+)/g, slug: (m) => m[1] },
   { source: "greenhouse", re: /boards-api\.greenhouse\.io\/v1\/boards\/([A-Za-z0-9_-]+)/g, slug: (m) => m[1] },
   { source: "greenhouse", re: /(?:job-)?boards(?:\.eu)?\.greenhouse\.io\/([A-Za-z0-9_-]+)/g, slug: (m) => m[1] },
@@ -37,11 +37,25 @@ const PATTERNS: { source: BoardSource; re: RegExp; slug: (m: RegExpExecArray) =>
   { source: "breezy", re: /\b([a-z0-9-]+)\.breezy\.hr/gi, slug: (m) => m[1] },
   { source: "rippling", re: /ats\.rippling\.com\/(?:api\/v2\/board\/)?([a-z0-9-]+)/gi, slug: (m) => m[1] },
   { source: "jazzhr", re: /\b([a-z0-9-]+)\.applytojob\.com/gi, slug: (m) => m[1] },
+  { source: "gem", re: /(?:jobs\.gem\.com|api\.gem\.com\/job_board\/v0)\/([A-Za-z0-9_-]+)/g, slug: (m) => m[1] },
+  {
+    source: "ultipro",
+    re: /\b(recruiting2?)\.ultipro\.com\/([A-Za-z0-9]+)\/JobBoard\/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/g,
+    slug: (m) => `${m[1].toLowerCase()}/${m[2].toUpperCase()}/${m[3].toLowerCase()}`,
+  },
+  {
+    source: "oracle",
+    re: /\b([a-z0-9-]+\.fa(?:\.[a-z0-9-]+)?\.oraclecloud\.com)\/hcmUI\/CandidateExperience\/[A-Za-z-]+\/sites\/([A-Za-z0-9_]+)/g,
+    slug: (m) => `${m[1].toLowerCase()}/${m[2]}`,
+  },
+  { source: "teamtailor", re: /\b([a-z0-9-]+)\.teamtailor\.com/gi, slug: (m) => m[1] },
 ];
 
-const CASE_SENSITIVE: BoardSource[] = ["ashby", "smartrecruiters", "workday"];
+const CASE_SENSITIVE: IngestSource[] = ["ashby", "smartrecruiters", "workday", "ultipro", "oracle"];
+/** Sources whose slug is a multi-part path (host/site or host/tenant/board). */
+const PATH_SLUG: IngestSource[] = ["workday", "ultipro", "oracle"];
 
-export function normaliseSlug(source: BoardSource, raw: string): string | null {
+export function normaliseSlug(source: IngestSource, raw: string): string | null {
   let slug = raw.trim();
   try {
     slug = decodeURIComponent(slug);
@@ -51,9 +65,10 @@ export function normaliseSlug(source: BoardSource, raw: string): string | null {
   slug = slug.replace(/[.\s]+$/, "");
   if (!slug || slug.length > 80) return null;
   if (!CASE_SENSITIVE.includes(source)) slug = slug.toLowerCase();
+  if (source === "ultipro" || source === "oracle") return /^[A-Za-z0-9_./-]+$/.test(slug) && slug.split("/").length === (source === "ultipro" ? 3 : 2) ? slug : null;
   const head = source === "workday" ? slug.split("/")[1] ?? "" : slug;
   if (!head || RESERVED.has(head.toLowerCase())) return null;
-  if (source !== "workday" && /[/?#]/.test(slug)) return null;
+  if (!PATH_SLUG.includes(source) && /[/?#]/.test(slug)) return null;
   if (source === "ashby" ? !/^[A-Za-z0-9 _.&'-]+$/.test(slug) : source !== "workday" && !/^[A-Za-z0-9_.-]+$/.test(slug)) return null;
   if (/^(www|api|app|help|status|cdn)$/i.test(slug)) return null;
   return slug;

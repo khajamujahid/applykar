@@ -9,8 +9,8 @@ import { config } from "dotenv";
 import { existsSync, readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import pg from "pg";
-import type { BoardSource, JobSource, NormalizedJob } from "../lib/domain";
-import { BOARD_SOURCES } from "../lib/domain";
+import type { IngestSource, JobSource, NormalizedJob } from "../lib/domain";
+import { INGEST_SOURCES } from "../lib/domain";
 import { boardEndpoints } from "../lib/companies";
 import { enabledOptionalAdapters, getBoardAdapter } from "../lib/sources/registry";
 import { NotFoundError } from "../lib/sources/http";
@@ -52,7 +52,7 @@ function readBoards(): { source: string; slug: string; name: string }[] {
     if (!existsSync(file)) continue;
     for (const line of gunzipSync(readFileSync(file)).toString("utf8").split("\n")) {
       const [source, slug, name] = line.split("\t");
-      if (source && slug && (BOARD_SOURCES as readonly string[]).includes(source)) rows.push({ source, slug, name: name || slug });
+      if (source && slug && (INGEST_SOURCES as readonly string[]).includes(source)) rows.push({ source, slug, name: name || slug });
     }
   }
   return rows;
@@ -65,7 +65,7 @@ async function seed(): Promise<number> {
   let inserted = 0;
   for (let i = 0; i < boards.length; i += 2000) {
     const group = boards.slice(i, i + 2000).map((b) => {
-      const urls = boardEndpoints(b.source as BoardSource, b.slug);
+      const urls = boardEndpoints(b.source as IngestSource, b.slug);
       return { name: b.name, slug: b.slug, source: b.source, careers_url: urls.careersUrl, api_url: urls.apiUrl };
     });
     const result = await pool.query(
@@ -218,7 +218,7 @@ async function claim(limit: number, coldAllowed = true): Promise<Company[]> {
      RETURNING id, name, slug, source, (open_jobs IS NULL) AS first_sync`,
     // a quarter of every batch goes to never-synced / least-recently-synced boards, so newly discovered boards
     // start polling within the hour even when the hot tier alone could fill the run
-    [coldAllowed ? Math.ceil(limit * 0.75) : limit, BOARD_SOURCES, String(HOT_MINUTES)],
+    [coldAllowed ? Math.ceil(limit * 0.75) : limit, INGEST_SOURCES, String(HOT_MINUTES)],
   );
   if (!coldAllowed) return hot.rows;
   limit -= hot.rows.length;
@@ -230,7 +230,7 @@ async function claim(limit: number, coldAllowed = true): Promise<Company[]> {
        ORDER BY last_synced_at NULLS FIRST
        LIMIT $1 FOR UPDATE SKIP LOCKED)
      RETURNING id, name, slug, source, (open_jobs IS NULL) AS first_sync`,
-    [limit, BOARD_SOURCES],
+    [limit, INGEST_SOURCES],
   );
   return [...hot.rows, ...rows];
 }
@@ -253,7 +253,7 @@ async function processCompany(company: Company, stats: Record<string, number>) {
     return;
   }
   try {
-    const normalized = await getBoardAdapter(company.source as BoardSource).fetchJobs({ slug: company.slug, name: company.name });
+    const normalized = await getBoardAdapter(company.source as IngestSource).fetchJobs({ slug: company.slug, name: company.name });
     const result = await upsert(company, normalized);
     stats.ok += 1;
     stats.added += result.added;

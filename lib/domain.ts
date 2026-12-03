@@ -19,6 +19,10 @@ export const JOB_SOURCES = [
   "himalayas",
   "hnhiring",
   "amazon",
+  "gem",
+  "ultipro",
+  "oracle",
+  "teamtailor",
 ] as const;
 
 export const BOARD_SOURCES = [
@@ -35,6 +39,12 @@ export const BOARD_SOURCES = [
   "rippling",
   "jazzhr",
 ] as const;
+
+/** Career-site ATS the hourly ingest polls but the apply engine does not fill yet (jobs open on the employer's page). */
+export const FEED_ONLY_SOURCES = ["gem", "ultipro", "oracle", "teamtailor"] as const;
+
+/** Every per-company board source the ingest and discovery jobs poll. */
+export const INGEST_SOURCES = [...BOARD_SOURCES, ...FEED_ONLY_SOURCES] as const;
 
 export const SENIORITIES = [
   "intern",
@@ -70,6 +80,8 @@ export const SALARY_INTERVALS = ["year", "hour"] as const;
 
 export type JobSource = (typeof JOB_SOURCES)[number];
 export type BoardSource = (typeof BOARD_SOURCES)[number];
+export type FeedOnlySource = (typeof FEED_ONLY_SOURCES)[number];
+export type IngestSource = (typeof INGEST_SOURCES)[number];
 export type Seniority = (typeof SENIORITIES)[number];
 export type Workplace = (typeof WORKPLACES)[number];
 export type UsScope = (typeof US_SCOPES)[number];

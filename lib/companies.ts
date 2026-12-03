@@ -1,4 +1,5 @@
-import type { BoardSource } from "@/lib/domain";
+import type { BoardSource, IngestSource } from "@/lib/domain";
+import { gemEndpoints, oracleEndpoints, teamtailorEndpoints, ultiproEndpoints } from "@/lib/sources/feed-only";
 import { BOARD_SOURCES } from "@/lib/domain";
 import companies from "@/data/companies.json";
 
@@ -15,7 +16,7 @@ export function loadCompanySeed(): CompanySeed[] {
   });
 }
 
-export function boardEndpoints(source: BoardSource, slug: string): { apiUrl: string; careersUrl: string } {
+export function boardEndpoints(source: IngestSource, slug: string): { apiUrl: string; careersUrl: string } {
   switch (source) {
     case "greenhouse":
       return {
@@ -62,5 +63,13 @@ export function boardEndpoints(source: BoardSource, slug: string): { apiUrl: str
       return { apiUrl: `https://${slug}.applytojob.com/apply`, careersUrl: `https://${slug}.applytojob.com/apply` };
     case "breezy":
       return { apiUrl: `https://${slug}.breezy.hr/json`, careersUrl: `https://${slug}.breezy.hr` };
+    case "gem":
+      return gemEndpoints(slug);
+    case "ultipro":
+      return ultiproEndpoints(slug);
+    case "oracle":
+      return oracleEndpoints(slug);
+    case "teamtailor":
+      return teamtailorEndpoints(slug);
   }
 }

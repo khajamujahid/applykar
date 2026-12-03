@@ -5,7 +5,7 @@
  * or null when the board does not exist.
  */
 import { request } from "node:https";
-import type { BoardSource } from "@/lib/domain";
+import type { IngestSource } from "@/lib/domain";
 import { boardEndpoints } from "@/lib/companies";
 
 type Res = { status: number; body: string; truncated?: boolean };
@@ -53,7 +53,7 @@ const len = (value: unknown) => (Array.isArray(value) ? value.length : -1);
 
 export type ProbeResult = { ok: boolean; jobs: number; retry?: boolean; name?: string };
 
-export async function probeBoard(source: BoardSource, slug: string): Promise<ProbeResult> {
+export async function probeBoard(source: IngestSource, slug: string): Promise<ProbeResult> {
   const e = encodeURIComponent(slug);
   let res: Res;
   switch (source) {
@@ -74,6 +74,16 @@ export async function probeBoard(source: BoardSource, slug: string): Promise<Pro
       break;
     case "workday":
       res = await call(boardEndpoints(source, slug).apiUrl, "POST", JSON.stringify({ appliedFacets: {}, limit: 1, offset: 0, searchText: "" }));
+      break;
+    case "ultipro":
+      res = await call(
+        boardEndpoints(source, slug).apiUrl,
+        "POST",
+        JSON.stringify({ opportunitySearch: { Top: 1, Skip: 0, QueryString: "", OrderBy: [{ Value: "postedDateDesc", PropertyName: "PostedDate", Ascending: false }], Filters: [] } }),
+      );
+      break;
+    case "oracle":
+      res = await call(boardEndpoints(source, slug).apiUrl.replace("limit=200", "limit=1"));
       break;
     default:
       res = await call(boardEndpoints(source, slug).apiUrl);
@@ -112,5 +122,15 @@ export async function probeBoard(source: BoardSource, slug: string): Promise<Pro
       return /icims/i.test(res.body) ? { ok: true, jobs: -1 } : { ok: false, jobs: 0 };
     case "jazzhr":
       return /applytojob|resumator/i.test(res.body) ? { ok: true, jobs: (res.body.match(/\/apply\/[A-Za-z0-9]{6,}\//g) ?? []).length || -1 } : { ok: false, jobs: 0 };
+    case "gem":
+      return Array.isArray(data) ? { ok: true, jobs: data.length } : { ok: false, jobs: 0 };
+    case "ultipro":
+      return typeof obj.totalCount === "number" ? { ok: true, jobs: obj.totalCount } : { ok: false, jobs: 0 };
+    case "oracle": {
+      const item = (Array.isArray(obj.items) ? obj.items[0] : null) as Record<string, unknown> | null;
+      return item && typeof item.TotalJobsCount === "number" ? { ok: true, jobs: item.TotalJobsCount } : { ok: false, jobs: 0 };
+    }
+    case "teamtailor":
+      return /<rss/i.test(res.body) ? { ok: true, jobs: (res.body.match(/<item>/g) ?? []).length } : { ok: false, jobs: 0 };
   }
 }
