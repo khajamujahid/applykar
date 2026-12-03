@@ -306,6 +306,41 @@ async function fromWorkableSearch(fresh: Set<string>): Promise<void> {
   stats.search_companies = fresh.size;
 }
 
+// ---------- source: SEC EDGAR (US companies filing this quarter) ----------
+// form.idx lists every filing; Form D = US private companies raising money (startups that are hiring), 10-K/10-Q/S-1 =
+// public companies. Their names are tried as board slugs like the other name sources. Public, free, no key; SEC asks for a
+// descriptive User-Agent and <= 10 requests/second (this makes one request a day).
+const EDGAR_FORMS = new Set(["D", "D/A", "10-K", "10-Q", "S-1", "1-A", "C"]);
+const EDGAR_SKIP = /\b(fund|funds|l\.?p\.?|trust|partners|capital|investors?|investment|opportunit(y|ies)|spv|series|portfolio|feeder|master|offshore|ventures?|reit|realty|propert(y|ies)|acquisition|bancorp|bank|insurance|mortgage|equity|credit|income|assets?|advisors?|management|estate|syndicate|strategies|private|qp)\b|\d{4}/i;
+async function fromEdgar(fresh: Set<string>): Promise<void> {
+  const now = new Date();
+  const quarters = [0, 1].map((back) => {
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 3 * back, 1));
+    return `${d.getUTCFullYear()}/QTR${Math.floor(d.getUTCMonth() / 3) + 1}`;
+  });
+  const done = await getState<string[]>("edgar_quarters", []);
+  // current quarter every day (new filers), previous quarter once
+  for (const quarter of quarters.filter((q, i) => i === 0 || !done.includes(q))) {
+    const res = await fetchText(`https://www.sec.gov/Archives/edgar/full-index/${quarter}/form.idx`, {
+      headers: { "user-agent": process.env.SEC_USER_AGENT || "Applykar job-board discovery jobs-applier@users.noreply.github.com" },
+    }, 180_000);
+    if (res.status !== 200) continue;
+    let n = 0;
+    // the current quarter is re-read daily: only filings from the last 3 days, so names are not re-probed every day
+    const since = quarter === quarters[0] && done.includes(quarter) ? new Date(Date.now() - 3 * 86_400_000).toISOString().slice(0, 10) : "";
+    for (const line of res.text.split("\n")) {
+      const form = line.slice(0, 12).trim();
+      if (!EDGAR_FORMS.has(form)) continue;
+      const filed = /\b(\d{4}-\d{2}-\d{2})\b/.exec(line.slice(74))?.[1] ?? "";
+      if (since && filed < since) continue;
+      const name = line.slice(12, 74).trim();
+      if (name && !EDGAR_SKIP.test(name)) (fresh.add(name), n++);
+    }
+    bump("edgar_names", n);
+    if (!done.includes(quarter)) await setState("edgar_quarters", [...done, quarter].slice(-8));
+  }
+}
+
 // ---------- probing ----------
 type Found = BoardRef & { via: string; jobs: number };
 const found: Found[] = [];
@@ -385,7 +420,7 @@ async function saveRejects(): Promise<void> {
   await q("DELETE FROM board_discovery WHERE status = 'rejected' AND checked_at < now() - interval '30 days'");
 }
 
-const NAME_TARGETS: IngestSource[] = ["greenhouse", "lever", "ashby", "workable", "recruitee", "breezy", "bamboohr", "jazzhr"];
+const NAME_TARGETS: IngestSource[] = ["greenhouse", "lever", "ashby", "workable", "recruitee", "breezy", "bamboohr", "jazzhr", "gem", "rippling"];
 function nameCandidates(names: Iterable<string>, via: string): (BoardRef & { via: string })[] {
   const out: (BoardRef & { via: string })[] = [];
   const local = new Set<string>();
@@ -432,6 +467,7 @@ async function main() {
     ["lists", () => fromGithub(listNames)],
     ["crawl", fromCommonCrawl],
     ["search", () => fromWorkableSearch(fresh)],
+    ["edgar", () => fromEdgar(fresh)],
   ];
   for (const [name, step] of steps) {
     try {

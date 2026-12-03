@@ -62,7 +62,8 @@ async function oracleSiteName(slug: string): Promise<string | undefined> {
   }
 }
 
-export type ProbeResult = { ok: boolean; jobs: number; retry?: boolean; name?: string };
+/** gone: the ATS answered 404/410 for this board (deleted or renamed), so a poller can stop checking it. */
+export type ProbeResult = { ok: boolean; jobs: number; retry?: boolean; name?: string; gone?: boolean };
 
 export async function probeBoard(source: IngestSource, slug: string): Promise<ProbeResult> {
   const e = encodeURIComponent(slug);
@@ -100,6 +101,7 @@ export async function probeBoard(source: IngestSource, slug: string): Promise<Pr
       res = await call(boardEndpoints(source, slug).apiUrl);
   }
   if (res.status === 0 || res.status === 429 || res.status >= 500) return { ok: false, jobs: 0, retry: true };
+  if (res.status === 404 || res.status === 410) return { ok: false, jobs: 0, gone: true };
   if (res.status !== 200) return { ok: false, jobs: 0 };
   if (res.truncated) return { ok: true, jobs: -1 };
   const data = json(res.body) as Record<string, unknown> | unknown[] | undefined;

@@ -22,6 +22,7 @@ import { isTitleRelevant, keepUsJob, titleRelevantPredicate } from "../lib/feed/
 import { employerSlug } from "../lib/sources/optional";
 import { sha256 } from "../lib/secret";
 import { extractBoards } from "../lib/discovery/extract";
+import { probeBoard } from "../lib/discovery/probe";
 
 config({ path: ".env.local" });
 config({ path: ".env" });
@@ -41,7 +42,16 @@ const MIN_RETAIN_DAYS = Math.min(3, RETAIN_DAYS);
 let retainDays = RETAIN_DAYS; // tightened (down to 3 days) when the row budget is still exceeded after compaction
 const STALE_PRUNE_DAYS = Number(process.env.INGEST_STALE_PRUNE_DAYS || 3);
 const started = Date.now();
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 6 });
+// DB_WS=1: Neon serverless driver over websockets (boxes where Postgres TCP is blocked); same Pool API.
+const pool: pg.Pool =
+  process.env.DB_WS === "1"
+    ? (() => {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const neon = require("@neondatabase/serverless");
+        neon.neonConfig.webSocketConstructor = WebSocket;
+        return new neon.Pool({ connectionString: process.env.DATABASE_URL, max: 6 });
+      })()
+    : new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 6 });
 
 /** Boards on other ATS that postings link to (e.g. "apply at jobs.lever.co/acme"); handed to the daily discovery job. */
 const linkedBoards = new Map<string, { source: string; slug: string }>();
@@ -225,16 +235,31 @@ async function claim(limit: number, coldAllowed = true): Promise<Company[]> {
   );
   if (!coldAllowed) return hot.rows;
   limit -= hot.rows.length;
+  // never-synced boards first (oldest discovery first); once those are done the slot goes back to the hot tier.
+  // Boards without US jobs are not re-fetched here: the watch pass re-checks them with a cheap job-count probe.
   const { rows } = await pool.query<Company>(
     `UPDATE companies SET last_synced_at = now()
      WHERE id IN (
        SELECT id FROM companies
-       WHERE enabled AND source = ANY($2::job_source[])
-       ORDER BY last_synced_at NULLS FIRST
+       WHERE enabled AND open_jobs IS NULL AND source = ANY($2::job_source[])
+       ORDER BY created_at
        LIMIT $1 FOR UPDATE SKIP LOCKED)
      RETURNING id, name, slug, source, (open_jobs IS NULL) AS first_sync`,
     [limit, INGEST_SOURCES],
   );
+  if (rows.length < limit && hot.rows.length > 0) {
+    const more = await pool.query<Company>(
+      `UPDATE companies SET last_synced_at = now()
+       WHERE id IN (
+         SELECT id FROM companies
+         WHERE enabled AND us_jobs > 0 AND source = ANY($2::job_source[]) AND last_synced_at < now() - ($3 || ' minutes')::interval
+         ORDER BY last_synced_at
+         LIMIT $1 FOR UPDATE SKIP LOCKED)
+       RETURNING id, name, slug, source, false AS first_sync`,
+      [limit - rows.length, INGEST_SOURCES, String(HOT_MINUTES)],
+    );
+    rows.push(...more.rows);
+  }
   return [...hot.rows, ...rows];
 }
 
@@ -468,6 +493,85 @@ process.on("beforeExit", (code) => {
 });
 let finished = false;
 
+// ---------- watch pass: boards with no US jobs ----------
+// Most boards are empty or hire outside the US. Re-fetching all of them every cycle would not fit a 400k-board list, so
+// they are re-checked with the same cheap probe discovery uses (job count only, one small request, no DB write when
+// nothing changed). A board whose count changed gets the full fetch + US filter; a vanished board is disabled.
+const WATCH_MINUTES = Number(process.env.INGEST_WATCH_MINUTES || 7);
+const WATCH_CONCURRENCY = Number(process.env.INGEST_WATCH_CONCURRENCY || 64);
+
+type Watched = Company & { open_jobs: number | null };
+
+async function watchPass(stats: Record<string, number>, deadline: number): Promise<void> {
+  const w = { probed: 0, changed: 0, gone: 0, transient: 0 };
+  const pausedUntil: Record<string, number> = {};
+  while (Date.now() < deadline) {
+    const { rows } = await pool.query<Watched>(
+      `UPDATE companies SET last_synced_at = now()
+       WHERE id IN (
+         SELECT id FROM companies
+         WHERE enabled AND open_jobs IS NOT NULL AND COALESCE(us_jobs, 0) = 0 AND source = ANY($2::job_source[])
+         ORDER BY last_synced_at NULLS FIRST
+         LIMIT $1 FOR UPDATE SKIP LOCKED)
+       RETURNING id, name, slug, source, open_jobs, false AS first_sync`,
+      [WATCH_CONCURRENCY * 30, INGEST_SOURCES],
+    );
+    if (!rows.length) break;
+    // interleave ATS so no single API gets all the parallel requests
+    const groups = new Map<string, Watched[]>();
+    for (const row of rows) groups.set(row.source, [...(groups.get(row.source) ?? []), row]);
+    const queue: Watched[] = [];
+    for (let i = 0; queue.length < rows.length; i++) for (const g of groups.values()) if (g[i]) queue.push(g[i]);
+    const gone: string[] = [];
+    const retry: string[] = [];
+    let index = 0;
+    await Promise.all(
+      Array.from({ length: WATCH_CONCURRENCY }, async () => {
+        while (index < queue.length) {
+          const board = queue[index++];
+          if (Date.now() > deadline || (pausedUntil[board.source] ?? 0) > Date.now()) {
+            retry.push(board.id);
+            continue;
+          }
+          const probe = await Promise.race([
+            probeBoard(board.source as IngestSource, board.slug),
+            new Promise<{ ok: false; jobs: 0; retry: true }>((resolve) => setTimeout(() => resolve({ ok: false, jobs: 0, retry: true }), 30_000)),
+          ]);
+          w.probed++;
+          if (probe.retry) {
+            w.transient++;
+            retry.push(board.id);
+            if (board.source === "workable") pausedUntil.workable = Date.now() + 10 * 60_000;
+          } else if (!probe.ok) {
+            if ("gone" in probe && probe.gone) gone.push(board.id); // only a real 404/410; 403s and redirects are left alone
+          } else if (probe.jobs === -1 && Math.random() > 0.125) {
+            // count unknown (iCIMS pages): full re-fetch about every 8th sweep instead of every time
+          } else if (probe.jobs !== 0 && probe.jobs !== board.open_jobs) {
+            if (Date.now() > deadline) {
+              retry.push(board.id);
+              continue;
+            }
+            w.changed++;
+            await processCompany(board, stats);
+            // remember the probe's own count (Workday/SmartRecruiters probes report totals the full fetch caps), so the
+            // next sweep only re-fetches when the board really changed; boards that turned out to hire in the US
+            // (us_jobs > 0) move to the hot tier and keep their fetched count
+            if (probe.jobs > 0) await pool.query(`UPDATE companies SET open_jobs = $2 WHERE id = $1 AND COALESCE(us_jobs, 0) = 0`, [board.id, probe.jobs]);
+          }
+        }
+      }),
+    );
+    // not-found boards: same rule as a 404 in the full fetch (re-enabled later only for transient errors)
+    if (gone.length) {
+      w.gone += gone.length;
+      await pool.query(`UPDATE companies SET enabled = false, last_error = 'Board was not found', fail_count = fail_count + 1 WHERE id = ANY($1::uuid[])`, [gone]);
+    }
+    // boards we did not get to (deadline, rate limit) go back to the front of the rotation
+    if (retry.length) await pool.query(`UPDATE companies SET last_synced_at = last_synced_at - interval '1 day' WHERE id = ANY($1::uuid[])`, [retry]);
+  }
+  console.log(`watch pass probed=${w.probed} changed=${w.changed} disabled=${w.gone} transient=${w.transient}`);
+}
+
 async function main() {
   if (!process.env.DATABASE_URL) {
     console.log("DATABASE_URL is not set; skipping.");
@@ -476,7 +580,9 @@ async function main() {
   const seeded = await seed();
   console.log(`seeded ${seeded} new boards`);
   const stats = { ok: 0, failed: 0, added: 0, us: 0 };
-  const budgetMs = MAX_MINUTES * 60_000;
+  // full fetches (hot US boards + new boards) get the run minus the watch window; the watch pass then sweeps no-US boards
+  const watchMs = Math.min(WATCH_MINUTES, MAX_MINUTES / 2) * 60_000;
+  const budgetMs = MAX_MINUTES * 60_000 - watchMs;
   let checks = 0;
   let coldAllowed = true;
   let compacted = false;
@@ -524,6 +630,7 @@ async function main() {
     );
     console.log(`progress ok=${stats.ok} failed=${stats.failed} usJobs=${stats.us} new=${stats.added} t=${Math.round((Date.now() - started) / 1000)}s`);
   }
+  await watchPass(stats, Date.now() + watchMs);
   if (linkedBoards.size) {
     const result = await pool
       .query(
