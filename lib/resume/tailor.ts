@@ -96,13 +96,12 @@ function rulesTailor(resume: ResumeData, matched: string[]): { data: ResumeData;
     if (ordered.join() !== rest.join()) changes.push({ kind: "summary", title: "Summary refocused", detail: "Lines that match the job description moved to the top" });
     p.summary = [first, ...ordered].join("\n\n");
   }
-  const before = data.skillCategories.map((c) => c.name).join();
-  data.skillCategories = stableSort(
-    data.skillCategories.map((c) => ({ ...c, skills: stableSort(c.skills, (s) => score(s, matched)) })),
-    (c) => score(c.skills.join(", "), matched),
-  ).map((c, i) => ({ ...c, order: i }));
-  if (data.skillCategories.map((c) => c.name).join() !== before)
-    changes.push({ kind: "skills", title: "Skills prioritised", detail: "Categories and skills that match the job come first" });
+  const base0 = structuredClone(data.skillCategories);
+  // Category order is part of Khaja's template (Languages, Backend, Frontend, ...) and stays fixed; only the skills
+  // inside a category are reordered so the ones this job asks for come first.
+  data.skillCategories = data.skillCategories.map((c, i) => ({ ...c, skills: stableSort(c.skills, (s) => score(s, matched)), order: c.order ?? i }));
+  if (data.skillCategories.some((c, i) => c.skills.join() !== base0[i]?.skills.join()))
+    changes.push({ kind: "skills", title: "Skills prioritised", detail: "Skills that match the job come first inside each category" });
   let moved = 0;
   for (const role of data.workExperience) {
     const ordered = stableSort(role.responsibilities, (b) => score(b, matched));

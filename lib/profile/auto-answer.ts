@@ -25,6 +25,9 @@ export type AutoContext = {
 export const SENSITIVE_RE =
   /social security|\bssn\b|\bsin number|tax id|\bitin\b|signature|\be-?sign\b|sign (here|below)|attest|under penalty|certify that|driver'?s licen[cs]e (number|no)|passport (number|no)|bank (account|details|info)|routing (number|no)|account number|credit card|national id|alien (registration )?number|a-?number|\bconsent\b|\bsms\b|text messag|privacy (policy|notice|statement|act)|\bccpa\b|california (consumer )?privacy|\b(call|interview|session)s? (may be |will be )?record|record(ed|ing) (of )?(this|the|our|your) (call|interview|conversation)|background (check|screen|investigation)|essential functions|reasonable accommodation|disabilit/i;
 
+export const PERSONAL_ARTIFACT_RE =
+  /paste .{0,40}\b(lines|instructions|prompt|file|config)|claude\.md|agents\.md|cursor rules|system prompt|instructions you give (your )?(coding )?(agents?|ai)|(open|visit|try|use|test) [\w.-]+\.(com|io|app|ai|co)\b.{0,80}\b(phone|browser|device)|which (phone|browser|device)|what did the ai do|worst thing you had to fix|(attach|upload|include) (a |your )?(screenshot|recording|video|file)|record (a|your) (video|loom|screen)/i;
+
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 function toMonth(value: string | undefined, now = new Date()): number | null {
   if (!value) return null;
@@ -186,6 +189,9 @@ export function pickYearsBand(years: number, options: string[]): string | null {
 export function autoAnswer(label: string, options: string[], ctx: AutoContext, kind: "text" | "choice" = "text"): string | null {
   const q = normalizeSkills(label.trim());
   if (!q || SENSITIVE_RE.test(q)) return null;
+  // Things only he can supply: his own agent instruction files, a screenshot, a hands-on test of the company's app, or a
+  // first-hand account of using an AI tool on a personal project. Resume bullets would be a made-up answer, so he answers.
+  if (PERSONAL_ARTIFACT_RE.test(q)) return null;
   const pick = (value: string | null) => (value == null ? null : options.length ? matchOption(value, options) : value);
   // Greenhouse education block: Discipline / field of study and start/end month + year, from the resume's latest degree.
   {

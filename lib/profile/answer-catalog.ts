@@ -51,6 +51,8 @@ export const ANSWER_CATALOG: CatalogEntry[] = [
   { key: "security_clearance", group: "Work eligibility", label: "Security clearance", question: "Do you have an active U.S. security clearance?", answer: "No active clearance", match: /clearance/i },
 
   // Job preferences
+  { key: "interview_availability", group: "Job preferences", label: "Interview availability", question: "When are you available for interviews?", answer: "Monday to Friday, 8 AM to 2 PM Eastern Time", match: /(availab\w*|times?|windows?|days?|slots?)\b.{0,40}\binterview(s|ing)?\b(?!.{0,15}(format|preference|virtual|remote))|interview(s|ing)?\b.{0,30}\b(availab\w*|times?|windows?|slots?)/i },
+  { key: "other_paid_work", group: "Job preferences", label: "Other paid work", question: "Do you have other paid work (another job, contract or business)?", answer: "Yes. I am currently employed full-time at Optum.", match: /other paid work|any other (paid )?(work|job|employment)|another job|outside (work|employment)|moonlight/i },
   { key: "interview_preference", group: "Job preferences", label: "Interview preference", question: "Interview format preference", answer: "Remote / virtual interviews preferred", match: /interview (format|preference|availability)|virtual interview/i },
   { key: "availability", group: "Job preferences", label: "Start date / notice", question: "When can you start? (notice period)", answer: "Immediately", match: /start date|when can you start|available to (start|begin)|begin work|availability|notice period|earliest (start|date|available)|how soon/i },
   { key: "salary_hourly", group: "Job preferences", label: "Hourly rate (C2C)", question: "Desired hourly / C2C rate", answer: "$65 per hour or higher (C2C)", match: /hourly|per hour|bill rate|\brate\b/i },

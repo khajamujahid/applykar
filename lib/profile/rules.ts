@@ -68,6 +68,64 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
 
   // B6/B7: signatures and the date that goes with them are his to sign.
   if (/signature|\be-?sign\b|sign (here|below)|sign your name|electronically sign/i.test(q) || (/today['’]?s date/i.test(q) && !/\?/.test(q))) return agreeOr("signature (no saved legal name)");
+  // Dec 4 2026 (JazzHR/Zigtale/Yotta gaps). Facts: Green Card holder, authorized to work in the U.S., no sponsorship now
+  // or later, open to relocate and to hybrid/onsite, available immediately, salary $95k-$120k, currently at Optum.
+  // Hybrid / in-person attendance ("Can you attend weekly in-person meetings, with or without a reasonable accommodation?").
+  // Must run before the "essential functions / reasonable accommodation" catalog match, which has no saved answer.
+  if (/\b(in[- ]person|on-?site|in[- ]office|at (the|a|our|an) (company|office)|designated (location|office))\b/i.test(q) && /\b(can you|could you|are you (able|willing|comfortable|ok|okay)|will you|would you|do you (agree|understand)|able to|willing to)\b|attend/i.test(q) && !/currently (based|located|live|reside)|where (do|are) you|remote only|work (only )?remote/i.test(q) && (!opts.length || opts.some((o) => /^yes\b/i.test(o)))) {
+    return { value: "Yes" };
+  }
+  // Age: any "at least N years old" with N up to 21 is Yes (he is an adult).
+  {
+    const age = /at least (\d{2}) years?( of age| old)?|(\d{2}) (years (of age )?)?or older|(\d{2})\+ years? old|over (the age of )?(\d{2})\b|age of (\d{2})\b/i.exec(q);
+    const n = age ? Number(age[1] ?? age[3] ?? age[5] ?? age[7] ?? age[8]) : NaN;
+    if (Number.isFinite(n) && n >= 14 && n <= 21 && /\bage\b|years?|old/i.test(q)) return { value: opts.length ? (opts.find((o) => /^yes\b/i.test(o)) ?? "Yes") : "Yes" };
+  }
+  // "Authorized to lawfully work in the country where this role is located": every role Applykar applies to is in the U.S.
+  if (/authori[sz]ed|eligible|legally|lawfully|right to work/i.test(q) && /(country|location|place|region) (where )?(this|the) (role|job|position|opportunity) is (located|based)|where (this|the) (role|job|position) is (located|based)/i.test(q) && !/sponsor/i.test(q)) {
+    return { value: opts.length ? (opts.find((o) => /^yes\b/i.test(o)) ?? "Yes") : "Yes" };
+  }
+  // Start date as a lead-time dropdown ("How soon could you start?"): the shortest lead time on the list (he is available immediately).
+  if (/how (soon|quickly)\b.{0,30}\b(start|begin|join)|how soon .{0,30}start|earliest (you|date).{0,30}(start|begin|join)/i.test(q)) {
+    if (!opts.length) return { value: "Immediately" };
+    const real = opts.filter((o) => !/^--|no answer|^select|^choose/i.test(o));
+    const pick = real.find((o) => /immediate|asap|right away|^now\b|this week/i.test(o)) ?? real.find((o) => /\b(within )?(1|one|2|two)\s*(weeks?|wks?)\b|less than (2|two|a|1) /i.test(o)) ?? null;
+    return pick ? { value: pick } : null;
+  }
+  // "Do you live in or near <city>?" with a "No, but I'd move" option: he is open to relocating.
+  if (opts.length && /\b(live|reside|located|based)\b.{0,12}\b(in or near|near|within|in)\b/i.test(q)) {
+    const move = opts.find((o) => /\b(i'?d|i would|willing to|happy to)\b.{0,20}\b(move|relocate)|would (move|relocate)|relocat/i.test(o));
+    if (move && saved("willing_to_relocate") !== "No") return { value: move };
+  }
+  // Other paid work (current job, freelance, business). He works at Optum now.
+  if (/(any|have) (other|another) (paid )?(work|job|employment|income)|other paid work|another job, contract|(other|outside) (employment|paid work|jobs?)\b.{0,40}\b(if you join|after you (join|start))|if you join.{0,60}(other|another) (paid )?(work|job)/i.test(q) && !/(former|previous|prior)/i.test(q)) {
+    if (!opts.length) return { value: "Yes. I am currently employed full-time at Optum." };
+    const end = opts.find((o) => /\b(end|leave|resign|quit|stop|wrap)\b.{0,30}\b(before|prior|by|when)\b/i.test(o));
+    return end ? { value: end } : opts.some((o) => /^yes\b/i.test(o.trim())) ? { value: "Yes" } : { leave: true, reason: "other paid work (you are at Optum now)" };
+  }
+  // Pay as a yes/no ("The base salary range is $100,000-$120,000 ... Does that work for you?"): accept a posted figure or
+  // range that reaches his floor ($95k). A posted base below the floor is his call.
+  if (/\$\s?\d/.test(q) && /(does|do|is|would|will) (that|this|it|the (salary|pay|range|compensation|offer))( range)?\s*(work|sound|suit|fit)|work for you|are you (ok|okay|fine|comfortable|happy) with|acceptable|do you accept|is (that|this) (ok|okay|fine)/i.test(q) && !/hour|\/hr|per hr|monthly a month only/i.test(q.replace(/up to \$[\d,]+ a month[^?.]*/i, ""))) {
+    const body = q.replace(/(plus|and)\s+up to \$[\d,.]+\s*(k|a month|per month|\/mo)[^.?]*/i, "").replace(/\$\s?[\d,.]+\s*(k)?\s*(a|per|\/)\s*(month|mo)\b/gi, "");
+    const nums = [...body.matchAll(/\$\s?(\d{2,3}(?:,\d{3})+|\d{2,3}(?:\.\d+)?\s?[kK]\b|\d{5,6})/g)].map((m) => { const t = m[1]!.replace(/[,\s]/g, ""); return /k$/i.test(t) ? Number(t.slice(0, -1)) * 1000 : Number(t); }).filter((n) => n >= 30000);
+    if (nums.length) {
+      const hi = Math.max(...nums);
+      const lo = Math.min(...nums);
+      if (hi < 95000) return { leave: true, reason: `posted pay tops out at $${hi.toLocaleString("en-US")}, below your $95,000 floor` };
+      if (!opts.length) return { value: "Yes" };
+      const yes = opts.filter((o) => /^yes\b/i.test(o.trim()));
+      const plain = yes.find((o) => !/\b(only|but|top|upper|higher|negotiat)\b/i.test(o)) ?? null;
+      const top = yes.find((o) => /top|upper|higher/i.test(o)) ?? null;
+      const choice = lo >= 95000 ? plain : (top ?? plain);
+      return choice ? { value: choice } : null;
+    }
+  }
+  // Links to things he built: his GitHub and portfolio (real links from his profile). Never code, files or artifacts.
+  if (!opts.length && /\b(links?|urls?)\b.{0,30}\b(things|projects?|apps?|repos?|work|something|examples?)\b.{0,40}\b(built|made|created|shipped|worked on)|links? to (your|any|one to three).{0,40}(projects?|work|portfolio|github|repo|code)/i.test(q) && /^links?\b/i.test(q) && !/paste|screenshot|pull request|instructions|claude\.md|agents\.md|upload|attach/i.test(q)) {
+    const links = [saved("github"), saved("portfolio")].filter(Boolean) as string[];
+    if (links.length) return { value: links.join("\n") };
+  }
+
   // Residence facts (he lives in New Haven, Connecticut, Eastern time).
   if (/\b(reside|live|located|based)\b[^?]{0,20}\b(in|within)\b[^?]{0,40}\bcalifornia\b/i.test(q) && /puerto rico|resident|privacy|notice/i.test(q) && !/connecticut/i.test(q) && !/relocat|willing/i.test(q) && (opts.length || /\?/.test(q))) {
     return { value: opts.length ? (firstNo(opts) ?? "No") : "No" };

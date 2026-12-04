@@ -112,7 +112,8 @@ export function planForm(questions: FormQuestion[], answers: AnswerRecord[], app
       planned.push({ id: question.id, label, value, kind: "text" });
       continue;
     }
-    if (question.kind === "file" || /resume|curriculum vitae|\bcv\b/i.test(label)) {
+    // A long essay prompt that merely mentions "your resume" (Zigtale) is a question, not the resume upload.
+    if (question.kind === "file" || (label.length <= 80 && question.kind !== "choice" && /resume|curriculum vitae|\bcv\b/i.test(label))) {
       resume = true;
       continue;
     }

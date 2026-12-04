@@ -753,7 +753,7 @@ async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<strin
   for (let i = 0; i < missing.length; i++) {
     if (noDisability && /please check one of the boxes|self-identif|disabilit/i.test(missing[i])) missing[i] = "Disability self-identification (Needs you: no saved disability answer; Applykar will not pick one for you)";
   }
-  return request.uploadedResume ? missing.filter((label) => !/upload a file|resume|curriculum|\bcv\b/i.test(label)) : missing;
+  return request.uploadedResume ? missing.filter((label) => label.length > 80 || !/upload a file|resume|curriculum|\bcv\b/i.test(label)) : missing;
 }
 
 /**

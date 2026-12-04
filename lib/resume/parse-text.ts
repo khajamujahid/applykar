@@ -81,7 +81,7 @@ export function parseResumeText(text: string): ResumeData | null {
   )
     .map((entry, order) => {
       const [label, rest] = entry.includes(":") ? [entry.slice(0, entry.indexOf(":")), entry.slice(entry.indexOf(":") + 1)] : ["Skills", entry];
-      const skills = rest.split(/,(?![^()]*\))|;/).map((s) => s.trim()).filter(Boolean);
+      const skills = rest.split(/,(?![^()]*\))/).map((s) => s.trim()).filter(Boolean);
       return { name: label.trim(), order, skills };
     })
     .filter((c) => c.skills.length);

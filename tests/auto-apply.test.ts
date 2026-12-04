@@ -63,9 +63,9 @@ describe("tailoring validator", () => {
     for (const description of ["Kafka streaming AWS Python backend", "React TypeScript frontend dashboards", "LLM RAG LangChain AI engineer"]) {
       const t = await tailorResume(resume, { title: "Engineer", companyName: "X", description }, { useAi: false });
       expect(validateTailored(resume, t.data)).toBeNull();
-      const html = renderResumeHtml(t.data).replace(/<span class="ini">([^<]*)<\/span>/g, "$1");
+      const html = renderResumeHtml(t.data);
       expect(html).toContain("Carlito");
-      expect(html.indexOf("Work Experience")).toBeLessThan(html.indexOf("Skills"));
+      expect(html.indexOf("WORK EXPERIENCE")).toBeLessThan(html.indexOf("SKILLS"));
     }
   });
   it("rejects a changed company, date or contact", () => {

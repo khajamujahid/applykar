@@ -133,16 +133,11 @@ function ownerEmail(settingsEmail: string | null | undefined): string {
 
 /** Tailor + store the resume for one application. Returns the PDF (or null when the profile has no structured resume). */
 /**
- * The owner's full legal name for the resume header when the parsed resume carries a shorter form of it
- * ("Khaja Mujahiddin" -> "Khaja Mujahiddin Mohammed"). Only extends a name that is a prefix of the owner name.
+ * The resume header shows the name exactly as the base resume has it (reference: "Khaja Mujahiddin"). It used to be
+ * extended to the full legal name; that made the generated PDFs differ from Khaja's template, so it is now a no-op.
  */
-export function withOwnerName(base: ResumeData, ownerName = OWNER_NAME): ResumeData {
-  const p = base.personalInformation;
-  if (!p || !ownerName) return base;
-  const parsed = [p.firstName, p.lastName].filter(Boolean).join(" ").trim().toLowerCase().split(/\s+/);
-  const owner = ownerName.trim().split(/\s+/);
-  if (!parsed.length || parsed.length >= owner.length || !parsed.every((t, i) => owner[i]?.toLowerCase() === t)) return base;
-  return { ...base, personalInformation: { ...p, firstName: owner[0]!, lastName: owner.slice(1).join(" ") } };
+export function withOwnerName(base: ResumeData, _ownerName = OWNER_NAME): ResumeData {
+  return base;
 }
 
 function resumeFilename(base: ResumeData | null): string {

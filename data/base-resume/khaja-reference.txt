@@ -1,0 +1,109 @@
+Khaja Mujahiddin
+New Haven, Connecticut, United States | muhammedshoaib835@gmail.com | (347) 736-5812 | github.com/khajamujahid |
+linkedin.com/in/khaja-muj-76b529410 | portfolio-one-theta-71.vercel.app/
+PROFESSIONAL SUMMARY
+Software Engineer with 6+ years building cloud-native backend services, distributed systems, data pipelines, and production AI
+(LLMs, RAG, agentic workflows) at Optum, Staples, and BMW (via SRIK Consulting). Expert in Java 17, Spring Boot, Python,
+FastAPI, REST/gRPC microservices, Kafka, PostgreSQL, Redis, and React/TypeScript on AWS and Azure with Docker, Kubernetes,
+Terraform, and CI/CD. Grew from building features and tests on client platforms to owning payment services and now
+architecting and leading AI/agentic healthcare platforms, with a focus on reliability, observability, and automated testing.
+WORK EXPERIENCE
+AI Software Engineer Jul 2025 - Present
+Optum
+• Architect and lead development of Python/FastAPI and Java Spring Boot microservices for Optum Real, the real-time claims
+and coverage platform connecting payers and providers, setting API standards for REST/gRPC services that serve model
+predictions into payer and provider workflows
+• Designed digital prior-authorization workflows with rules-based auto-approval and human-in-the-loop exception routing,
+integrating Azure (Dragon Copilot, Microsoft Foundry) and Google Cloud services for coverage prediction, claim status, and
+call-center operations
+• Drove the RAG and agentic AI platform on Databricks (LangChain, embeddings, vector search, LLMs) over claims and clinical
+documentation, defining grounding evaluation and guardrails for governed genAI use cases in the Optum AI Marketplace
+• Built scalable ML pipelines and data preprocessing on AWS and Azure (Databricks, PySpark, Lambda, Step Functions, S3)
+that turn raw claims and clinical feeds into training-ready datasets for analytics and model development, standardizing
+orchestration with Airflow and dbt
+• Owned design and deployment of distributed ML pipeline and microservice components using Python, FastAPI, and
+PySpark, improving throughput by 35%
+• Built automated feature-engineering pipelines with PySpark and SQL, cutting data-preparation latency by ~30% for
+downstream models
+• Led technical design for Value Connect features covering quality measures, utilization, risk indicators, and care-gap closure,
+choosing PostgreSQL and Delta Lake data models and high-performance structures in ADLS Gen2
+• Architected resilient async messaging pipelines with Kafka and SQS, keeping downstream model-serving API latency sub-
+100ms at peak loads
+• Established CI/CD standards with GitHub Actions and Docker, reducing integration bugs by 25% and achieving zero-
+downtime releases; applied FinOps practices to right-size cloud compute for training and inference
+• Established logging and observability with CloudWatch, Datadog, and Azure Monitor, decreasing Mean Time to Resolution
+(MTTR) by 40% so failures and data drift surface early
+• Secured PHI-handling APIs with OAuth2/JWT, audit logging, and role-based access controls, and made security and data-
+contract decisions for production environment promotions
+• Mentored 4 junior engineers, led weekly code reviews, and enforced SOLID object-oriented standards across cross-
+functional teams
+Software Engineer Jan 2022 - Jul 2023
+Staples
+• Owned checkout and payment-gateway microservices end to end with Java 17, Spring Boot 3, and Resilience4j, lifting
+authorization success from 97% to 99.7% across 500+ endpoints (~$2.4M annual revenue protected)
+• Improved reliability of event-driven order and payment processing with Kafka and SQS dead-letter queues, reducing
+cascading failures ~20% during ~3x Black Friday traffic at 99.9% checkout availability
+• Delivered catalog, account, order, invoice, and delivery REST APIs for Staples Advantage B2B procurement, partnering with
+buyer-integration teams on punchout and EDI with enterprise eProcurement systems
+• Optimized B2B financial reporting APIs for 2,000+ managers with PostgreSQL query tuning, indexing, and Redis caching,
+reducing p95 latency from 800ms to 600ms at month-end peaks
+• Built near-real-time MongoDB-to-PostgreSQL synchronization with conflict resolution across 40+ markets for pricing and
+product-availability data
+• Improved pricing and analytics data paths supporting Staples NAD's Groundwork for Growth program, working across sales,
+operations, and analytics teams
+• Modernized release engineering with Jenkins, Docker, SonarQube, and Pact contract tests, cutting regression defects ~15%
+and enabling faster continuous delivery
+• Maintained 90%+ code coverage with JUnit, Mockito, and PyTest suites and performed regular code reviews for teammates'
+pull requests
+• Contributed to the POS re-platform across 1,000+ North American stores and the analytics migration toward Snowflake on
+Azure in an Agile/Scrum team
+• Participated in the 24/7 on-call rotation for high-throughput transactional services, triaging production issues with Splunk
+and writing runbooks for recurring problems
+Software Engineer Aug 2019 - Dec 2021
+SRIK Consulting and Services (Client: BMW Group)
+• Developed async telemetry ingestion services for ConnectedDrive covering 50,000+ vehicles across 14 markets at 98.9%
+reliability, using Java, Kafka Streams, retries, and dead-letter topics
+• Implemented an OTA firmware-validation microservice handling 100K+ daily checks at sub-50ms latency using Redis and
+PostgreSQL materialized views
+• Implemented partitioned PostgreSQL schemas for 100M+ vehicle configuration records under senior-engineer guidance,
+contributing to ~20% fewer integration errors and dealer onboarding dropping from 6 to 3 weeks
+• Built backward-compatible REST/gRPC (Protobuf) API contracts for 12+ dealer platforms, helping cut partner integration
+time from ~3 weeks to ~5 days
+• Contributed to containerizing a ~500K LOC Vehicle Configuration Service onto Docker and Kubernetes on AWS EKS,
+supporting ~3x more monthly releases with ~15% fewer deployment bugs
+• Assisted in centralizing observability for 15+ microservices with ELK, Prometheus, and SLO dashboards, contributing to
+~25% lower MTTR
+• Wrote unit and integration tests and production bug fixes alongside the on-account QA engineer to keep client releases
+stable
+• Integrated client systems through SRIK's middleware practice (web services, TIBCO, Mule ESB) as engagements required
+• Wrote API documentation, runbooks, and handoff notes so onshore client teams could operate consulting-team releases
+• Learned and applied code-review feedback, Git workflows, and Agile/Scrum practices while delivering sprint features with
+the client team
+SKILLS
+Languages: Java (8/17), Python, SQL, TypeScript, JavaScript, PySpark
+Backend: Spring Boot, FastAPI, Node.js, Hibernate, REST, gRPC/Protobuf, Microservices, Event-Driven Architecture, Kafka, SQS,
+Resilience4j, OAuth2/JWT, System Design, Distributed Systems
+Frontend: React, Next.js, Redux, TypeScript, HTML/CSS
+Cloud/DevOps: AWS (Lambda, ECS Fargate, EKS, S3, RDS/Aurora, DynamoDB, Step Functions, CloudWatch), Azure (AKS,
+Functions, Databricks), GCP, Docker, Kubernetes, Terraform, Jenkins, GitHub Actions, ArgoCD, Prometheus, Grafana, ELK,
+OpenTelemetry, Datadog, Splunk
+Data: PostgreSQL, MySQL, MongoDB, Redis, DynamoDB, Snowflake, Databricks, Delta Lake, Spark, Airflow, dbt, ETL/ELT, Data
+Modeling, Apache Spark, BigQuery
+AI/ML: LLMs (GPT-4, Claude, Gemini, LLaMA), RAG, LangChain, Agentic AI, Embeddings, pgvector, ChromaDB, OpenSearch,
+Hugging Face, SageMaker, Bedrock, Prompt Engineering, TensorFlow, scikit-learn, PyTorch, Deep Learning, NLP, Recommender
+Systems and Ranking, Model Deployment, Model Serving, ML Pipelines, Experiment Design and A/B Testing, Model Evaluation
+Testing: JUnit, Mockito, PyTest, Pact, Selenium, Jest, React Testing Library, Postman, SonarQube, TDD; Agile/Scrum, Jira
+EDUCATION
+University of New Haven
+Master of Science (M.S.), Data Science Aug 2023 - May 2025
+PROJECTS
+Clinical Retrieval Acceleration System (Python, FastAPI, pgvector, RAG)
+• Replaced keyword search with a pgvector semantic-search RAG API in FastAPI, cutting retrieval latency from 2.3s to 1.5s and
+reducing hallucinations through grounding evaluation metrics
+Sorexa - Offline Android AI Assistant (Phi-3.5-mini, MLC LLM, GGUF, AES-256)
+• Built a fully offline Android AI assistant with quantized Phi-3.5-mini (MLC LLM, GGUF), on-device vector indexing for
+document Q&A, and AES-256 encryption, delivering sub-second inference with no cloud dependency
+CERTIFICATIONS & ACHIEVEMENTS
+• Oracle Cloud Infrastructure Multicloud Architect - Oracle
+• Oracle Analytics Cloud (OAC) - Oracle
+• OCI AI & Data Platform - Oracle

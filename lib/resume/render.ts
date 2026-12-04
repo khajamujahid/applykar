@@ -1,7 +1,7 @@
 /**
- * Renders a resume as HTML matching Khaja's resume template (resume-format-template.pdf, measured with pdfminer):
- * US Letter, 0.5in margins all round, Carlito (embedded). Name 18.5pt bold centred; one contact line 9pt centred,
- * " | " separated, links underlined; section headings 11pt bold small caps with a 0.75pt rule; body 10.5pt on 13.5pt
+ * Renders a resume as HTML matching Khaja's reference resume (data/base-resume/khaja-reference.pdf, measured with PyMuPDF):
+ * US Letter, 0.5in margins all round, Carlito (embedded). Name 18.5pt bold centred; contact block 9pt centred,
+ * " | " separated, links underlined, wraps onto a second line (never shrunk); section headings 11pt bold CAPITALS with a 0.75pt rule; body 10.5pt on 13.5pt
  * leading; job title bold left + dates right, company italic on the next line; "•" bullets with a hanging indent.
  * Order: Professional Summary, Work Experience, Skills, Education, Projects, Certifications & Achievements.
  */
@@ -12,7 +12,7 @@ const esc = (value: string) =>
   value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 function bare(url: string): string {
-  return url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/$/, "");
+  return url.replace(/^https?:\/\//, "").replace(/^www\./, "");
 }
 
 function phone(value: string): string {
@@ -131,7 +131,7 @@ ${sections.join("\n")}
 }
 
 function section(title: string, body: string): string {
-  return `<section class="${title === "Education" ? "edu" : title.startsWith("Certifications") ? "certs" : title === "Projects" ? "proj" : ""}"><h2>${smallCapsTitle(title)}</h2>${body}</section>`;
+  return `<section class="${title === "Education" ? "edu" : title.startsWith("Certifications") ? "certs" : title === "Projects" ? "proj" : ""}"><h2>${headingTitle(title)}</h2>${body}</section>`;
 }
 
 function bullets(items: string[], text: (value: string) => string): string {
@@ -139,16 +139,9 @@ function bullets(items: string[], text: (value: string) => string): string {
   return list.length ? `<ul>${list.map((item) => `<li>${text(item)}</li>`).join("")}</ul>` : "";
 }
 
-/**
- * Chromium's synthesized small caps leave a gap after a wide capital ("W"), so PDF text extraction reads
- * "W ork Experience". Tightening only the spacing after each word's first letter keeps the template look and gives
- * ATS parsers clean words.
- */
-function smallCapsTitle(title: string): string {
-  return title
-    .split(" ")
-    .map((word) => (word.length > 1 ? `<span class="ini">${esc(word[0]!)}</span>${esc(word.slice(1))}` : esc(word)))
-    .join(" ");
+/** Section headings are bold capitals, exactly as in the reference resume (no small caps). */
+function headingTitle(title: string): string {
+  return esc(title.toUpperCase());
 }
 
 const FONT_FACES = ["Regular", "Bold", "Italic"]
@@ -161,16 +154,17 @@ const CSS = `
 html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 body { font-family: "Carlito", Calibri, sans-serif; font-size: 10.5pt; line-height: 13.5pt; color: #000; background: #fff; }
 a { color: #000; text-decoration: underline; text-decoration-thickness: 0.7pt; text-underline-offset: 1.5pt; }
-header { text-align: center; margin-bottom: -4.6pt; }
-h1 { font-size: 18.5pt; line-height: 16pt; font-weight: 700; margin-bottom: 6.1pt; }
+header { text-align: center; margin-bottom: -5.4pt; }
+h1 { font-size: 18.5pt; line-height: 16pt; font-weight: 700; margin-bottom: 6.9pt; }
 .contact { font-size: 9pt; line-height: 13.5pt; padding: 0 30pt; }
 .contact .ci { white-space: nowrap; }
 section { margin-top: 10.5pt; }
-h2 { font-size: 11pt; line-height: 12pt; font-weight: 700; font-variant: small-caps; font-kerning: none; padding-bottom: 3pt; border-bottom: 0.75pt solid #000; margin-bottom: 7pt; }
-h2 .ini { letter-spacing: -0.4pt; }
+h2 { font-size: 11pt; line-height: 12pt; font-weight: 700; text-transform: uppercase; padding-bottom: 3pt; border-bottom: 0.75pt solid #000; margin-bottom: 7pt; }
 p.skill { margin-bottom: 2pt; }
 .entry + .entry { margin-top: 5pt; }
 h2 + .entry { margin-top: -0.8pt; }
+h2 + p.item { margin-top: -0.7pt; }
+.co { margin-top: 0.7pt; }
 h2 { break-after: avoid; }
 section.edu .entry, section.proj .entry, li { break-inside: avoid; }
 .row, .co { break-after: avoid; }
@@ -179,8 +173,8 @@ section.certs li { margin-bottom: 0; }
 .row { display: flex; justify-content: space-between; gap: 12pt; }
 .row > :last-child { white-space: nowrap; }
 ul { list-style: none; }
-li { position: relative; padding-left: 12.7pt; margin-bottom: 2.2pt; }
-li::before { content: "\\2022"; position: absolute; left: 5pt; top: 0; font-family: "Liberation Sans", Arial, sans-serif; font-weight: 700; }
+li { position: relative; padding-left: 12.7pt; padding-right: 3pt; margin-bottom: 2.5pt; }
+li::before { content: "\\2022"; position: absolute; left: 5pt; top: 0; font-family: "Liberation Sans", Arial, sans-serif; font-weight: 400; }
 mark { background: transparent; color: inherit; }
 `;
 
