@@ -105,7 +105,8 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
                   </Link>
                   <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
                     {r.hasTailored ? <ResumeLinks id={r.id} /> : null}
-                    <OpenFinishLink href={r.sourceUrl || r.applyUrl} />
+                    <Link href={`/applications/${r.id}?tab=sheet`} className="inline-flex min-h-11 items-center text-[12.5px] font-medium text-[#2f2496] hover:underline">Answer sheet</Link>
+                    <OpenFinishLink href={r.formUrl} appId={r.id} />
                   </span>
                 </li>
               ))}
@@ -146,7 +147,10 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <StatusPill status={r.status} missing={r.missing} />
                 {needsCaptchaLabel(r.missing) ? (
-                  <OpenFinishLink href={r.sourceUrl || r.applyUrl} />
+                  <>
+                    <Link href={`/applications/${r.id}?tab=sheet`} className="inline-flex min-h-11 items-center text-[12.5px] font-medium text-[#2f2496] hover:underline">Answer sheet</Link>
+                    <OpenFinishLink href={r.formUrl} appId={r.id} />
+                  </>
                 ) : r.status === "needs_info" && r.missing.length ? (
                   <Link href={`/applications/${r.id}?tab=details`} className="inline-flex min-h-11 items-center text-[13px] font-medium text-[#2f2496] hover:underline">
                     Answer {r.missing.length} question{r.missing.length > 1 ? "s" : ""}
@@ -161,7 +165,7 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
                   <span className="inline-flex min-h-11 items-center text-[12.5px] text-muted-foreground">{r.status === "queued" || r.status === "applying" ? "Tailoring…" : "—"}</span>
                 )}
                 {needsCaptchaLabel(r.missing) ? (
-                  <OpenFinishLink href={r.sourceUrl || r.applyUrl} compact />
+                  <OpenFinishLink href={r.formUrl} appId={r.id} compact />
                 ) : (
                   <a href={r.sourceUrl || r.applyUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-1.5 text-[13px] font-medium text-[#2f2496] hover:underline">
                     <ExternalLink className="size-3.5" /> Original job link
@@ -210,7 +214,7 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
                     <span className="inline-flex items-center gap-3">
                       <StatusPill status={r.status} missing={r.missing} />
                       {needsCaptchaLabel(r.missing) ? (
-                        <OpenFinishLink href={r.sourceUrl || r.applyUrl} compact />
+                        <OpenFinishLink href={r.formUrl} appId={r.id} compact />
                       ) : r.status === "needs_info" && r.missing.length ? (
                         <Link href={`/applications/${r.id}?tab=details`} className="text-[12.5px] font-medium text-[#2f2496] hover:underline">
                           Answer {r.missing.length} question{r.missing.length > 1 ? "s" : ""}
@@ -230,7 +234,7 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
                   </td>
                   <td className="whitespace-nowrap px-4 py-3">
                     {needsCaptchaLabel(r.missing) ? (
-                      <OpenFinishLink href={r.sourceUrl || r.applyUrl} compact />
+                      <OpenFinishLink href={r.formUrl} appId={r.id} compact />
                     ) : (
                       <a href={r.sourceUrl || r.applyUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#2f2496] hover:underline">
                         <ExternalLink className="size-3.5" /> Original job link

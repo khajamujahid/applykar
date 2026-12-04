@@ -482,3 +482,14 @@ export async function newProfileAction() {
   revalidatePath("/profiles");
   return { ok: true, id: profile.id };
 }
+
+/** "Mark as applied": you pressed Submit yourself on the employer's form. */
+export async function markFinishedAction(applicationId: string) {
+  const { profile } = await currentProfile();
+  const { markAppliedByHand } = await import("@/lib/extension/finish");
+  const own = await import("@/lib/services/applied").then((m) => m.getApplied(profile.id, applicationId));
+  if (!own) throw new Error("Application not found");
+  await markAppliedByHand(applicationId, "Mark as applied button");
+  revalidatePath(`/applications/${applicationId}`);
+  revalidatePath("/applications");
+}

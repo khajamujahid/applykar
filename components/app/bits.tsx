@@ -85,10 +85,17 @@ export function StatusPill({ status, soft = false, missing = [] }: { status: App
   return <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[12px] font-medium ${STATUS_STYLE[status]}`}>{STATUS_LABEL[status]}</span>;
 }
 
-export function OpenFinishLink({ href, compact = false }: { href: string; compact?: boolean }) {
+/** Opens the employer form; the #applykar=<id> part is read by the Applykar extension (never sent to the employer) so it can fill the form. */
+export function finishHref(href: string, appId?: string): string {
+  if (!appId || !href) return href;
+  const base = href.split("#")[0];
+  return `${base}#applykar=${appId}`;
+}
+
+export function OpenFinishLink({ href, appId, compact = false }: { href: string; appId?: string; compact?: boolean }) {
   return (
     <a
-      href={href}
+      href={finishHref(href, appId)}
       target="_blank"
       rel="noreferrer"
       className={

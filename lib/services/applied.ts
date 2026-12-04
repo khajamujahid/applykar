@@ -13,6 +13,8 @@ export type AppliedRow = {
   companyName: string;
   applyUrl: string;
   sourceUrl: string | null;
+  /** The employer's application form (what Finish application opens). */
+  formUrl: string;
   locationRaw: string | null;
   /** Career site the application went through (Greenhouse, Workday, …). */
   ats: string | null;
@@ -34,6 +36,11 @@ function atsName(source: string | null, externalId: string | null, applyUrl: str
   const target = source ? applyTarget({ source, externalId: externalId ?? "", applyUrl }) : null;
   const key = target?.source ?? source;
   return key ? (ATS_LABEL[key] ?? key) : null;
+}
+
+function formUrlFor(source: string | null, externalId: string | null, applyUrl: string, sourceUrl: string | null): string {
+  const target = source ? applyTarget({ source, externalId: externalId ?? "", applyUrl }) : null;
+  return target?.url || sourceUrl || applyUrl;
 }
 
 type Snapshot = { title?: string; companyName?: string; applyUrl?: string; sourceUrl?: string | null; locationRaw?: string | null };
@@ -69,6 +76,7 @@ function toRow(r: { [K in keyof typeof columns]: unknown }): AppliedRow {
     applyUrl: (r.applyUrl as string) ?? snap.applyUrl ?? "",
     sourceUrl: (r.sourceUrl as string | null) ?? snap.sourceUrl ?? null,
     locationRaw: (r.locationRaw as string | null) ?? snap.locationRaw ?? null,
+    formUrl: formUrlFor(r.jobSource as string | null, r.jobExternalId as string | null, ((r.applyUrl as string) ?? snap.applyUrl ?? "") as string, ((r.sourceUrl as string | null) ?? snap.sourceUrl ?? null)),
     ats: atsName(r.jobSource as string | null, r.jobExternalId as string | null, ((r.applyUrl as string) ?? snap.applyUrl ?? "") as string),
     missing: (r.missing as string[]) ?? [],
     hasProof: Boolean(r.hasProof),

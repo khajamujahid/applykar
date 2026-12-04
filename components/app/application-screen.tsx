@@ -3,9 +3,10 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, CalendarDays, Download, ExternalLink, Loader2, Pencil, PieChart, Plus, X } from "lucide-react";
-import { answerAndRetryAction, markInterviewAction, tailorNowAction, withdrawAction } from "@/app/actions";
+import { ArrowLeft, CalendarDays, Check, Download, ExternalLink, Loader2, Pencil, PieChart, Plus, X } from "lucide-react";
+import { answerAndRetryAction, markFinishedAction, markInterviewAction, tailorNowAction, withdrawAction } from "@/app/actions";
 import { CompanyLogo, OpenFinishLink, StatusPill } from "@/components/app/bits";
+import { AnswerSheet } from "@/components/app/answer-sheet";
 import { LiveRefresh, SubmitNowButton } from "@/components/app/applied-row";
 import { needsCaptchaLabel } from "@/lib/apply/challenge";
 import type { ApplicationStatus } from "@/lib/domain";
@@ -28,6 +29,7 @@ type App = {
   locationRaw: string | null;
   missing: string[];
   hasProof: boolean;
+  formUrl: string;
   appliedAt: string | null;
   createdAt: string;
   events: { at: string; kind: string; text: string }[];
@@ -38,6 +40,7 @@ type App = {
 type Sections = { about: string[]; responsibilities: string[]; qualifications: string[]; benefits: string[]; pay: string[] };
 
 const TABS = [
+  { key: "sheet", label: "Answer sheet" },
   { key: "resume", label: "Tailored resume" },
   { key: "jd", label: "Job description" },
   { key: "details", label: "Application details" },
@@ -58,15 +61,18 @@ export function ApplicationScreen({
   tab: initialTab,
   resume,
   sections,
+  sheet,
 }: {
   app: App;
   tab: string;
   resume: { html: string; changes: TailoringChange[]; keywords: string[]; matchScore: number; engine: string; createdAt: string } | null;
   hasStructuredResume?: boolean;
   sections: Sections;
+  sheet?: { answers: { question: string; answer: string }[]; fallback: { question: string; answer: string }[]; resumeAvailable: boolean; coverLetter: string } | null;
 }) {
   const router = useRouter();
-  const [tab, setTab] = useState(TABS.some((t) => t.key === initialTab) ? initialTab : "resume");
+  const captcha = needsCaptchaLabel(app.missing, app.proofNote);
+  const [tab, setTab] = useState(TABS.some((t) => t.key === initialTab) ? initialTab : captcha ? "sheet" : "resume");
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const link = app.sourceUrl || app.applyUrl;
@@ -90,11 +96,21 @@ export function ApplicationScreen({
             <p className="mt-1.5 text-[13px] text-[#3f3e55]">{stamp}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5 pt-6">
-            {needsCaptchaLabel(app.missing, app.proofNote) ? <OpenFinishLink href={link} /> : (
+            {captcha ? <OpenFinishLink href={app.formUrl || link} appId={app.id} /> : (
             <a href={link} target="_blank" rel="noreferrer" className="inline-flex h-9 items-center gap-2 rounded-lg border border-input px-3.5 text-[13px] font-medium text-[#2f2496] hover:bg-muted">
               <ExternalLink className="size-4" /> Open original job link
             </a>
             )}
+            {app.status !== "applied" && app.status !== "interview" ? (
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => start(async () => (await markFinishedAction(app.id), router.refresh()))}
+                className="inline-flex h-9 items-center gap-2 rounded-lg border border-[#b8dcc6] px-3.5 text-[13px] font-medium text-[#1f7a45] hover:bg-[#f1faf4] disabled:opacity-60"
+              >
+                <Check className="size-4" /> Mark as applied
+              </button>
+            ) : null}
             <button
               type="button"
               disabled={pending || app.status === "interview"}
@@ -125,6 +141,10 @@ export function ApplicationScreen({
             </button>
           ))}
         </nav>
+
+        {tab === "sheet" ? (
+          sheet ? <AnswerSheet appId={app.id} answers={sheet.answers} fallback={sheet.fallback} resumeAvailable={sheet.resumeAvailable} coverLetter={sheet.coverLetter} finishUrl={app.formUrl || link} /> : <p className="mt-5 text-[13px] text-muted-foreground">No answer sheet yet.</p>
+        ) : null}
 
         {tab === "resume" ? (
           resume ? (
@@ -230,8 +250,8 @@ export function ApplicationScreen({
               {needsCaptchaLabel(app.missing, app.proofNote) ? (
                 <div className="mt-5 space-y-3 rounded-lg bg-[#fff8eb] p-4">
                   <p className="text-[13px] font-semibold">Needs you: captcha</p>
-                  <p className="text-[12.5px] text-[#3f3e55]">The career site showed a captcha or bot check. Applykar will not bypass it. Your answers (below) and tailored resume are saved: press Finish application, tick the captcha and submit. If the form is empty, paste your answers from below.</p>
-                  <OpenFinishLink href={link} />
+                  <p className="text-[12.5px] text-[#3f3e55]">The career site showed a captcha or bot check. Applykar will not bypass it. With the extension, Finish application opens the form already filled: tick the captcha and submit. Without it, use the Answer sheet tab.</p>
+                  <OpenFinishLink href={app.formUrl || link} appId={app.id} />
                 </div>
               ) : app.status === "needs_info" && app.missing.length ? (
                 <form action={answerAndRetryAction.bind(null, app.id)} className="mt-5 space-y-3 rounded-lg bg-[#fff8eb] p-4">

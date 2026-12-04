@@ -81,6 +81,10 @@ On a job posting the page shows **Apply with Applykar** and **Autofill this page
 
 The popup shows the pairing state, the active profile, and recent applications.
 
+### Finish a captcha job (v0.3)
+
+The bot fills the form in its own browser, which closes at the captcha. **Finish application** opens the employer form in your browser with `#applykar=<application id>` (a hash, never sent to the employer). The extension keeps that id for the tab, loads `GET /api/extension/finish/:id` (stored answers, tailored resume, cover letter; token-protected) and `/resume` (PDF), and fills the form: text, selects, radios, checkboxes, custom dropdowns, yes/no buttons and the resume upload. It never touches the captcha, password fields or Submit. A banner says "Filled by Applykar — tick the captcha and press Submit." After you submit, the confirmation page is detected and `POST /api/extension/finish/:id/applied` marks it applied, or press **Mark as applied**. The site pairs the extension automatically (the bridge only runs on Applykar's own origins). Without the extension, each application has an **Answer sheet** tab (copy buttons, resume and cover letter downloads) and `/extension` has the install steps.
+
 ## MCP
 
 Point a client at `POST {AUTH_URL}/api/mcp` with header `Authorization: Bearer $MCP_BEARER_TOKEN` and `Accept: application/json, text/event-stream`.
