@@ -118,7 +118,9 @@ export async function hasVerificationChallenge(page: Page): Promise<boolean> {
   lastChallenge = "";
   for (const frame of page.frames()) {
     const url = frame.url();
-    if (/hcaptcha-enclave|frame=checkbox-invisible|size=invisible/i.test(url)) continue;
+    // Hidden helpers only. An invisible captcha's *challenge* frame keeps "size=invisible" in its URL, so that alone never skips a puzzle.
+    if (/hcaptcha-enclave|frame=checkbox-invisible/i.test(url)) continue;
+    if (/size=invisible/i.test(url) && !/bframe|frame=challenge/i.test(url)) continue;
     const isMain = frame === page.mainFrame();
     const captchaFrame = /challenges\.cloudflare\.com|hcaptcha\.com|recaptcha\/(api2|enterprise)\/(anchor|bframe)/i.test(url);
     if (captchaFrame) {
@@ -126,6 +128,11 @@ export async function hasVerificationChallenge(page: Page): Promise<boolean> {
       const isPuzzle = /bframe|frame=challenge/i.test(url);
       if (!isCheckbox && !isPuzzle) continue;
       const size = await frameShown(frame, 80, isCheckbox ? 50 : 150);
+      if (process.env.APPLY_DEBUG_CHALLENGE === "1") {
+        const el = await frame.frameElement().catch(() => null);
+        const dbg = el ? await el.evaluate((n) => { const r = (n as HTMLElement).getBoundingClientRect(); const st: string[] = []; for (let x: HTMLElement | null = n as HTMLElement; x; x = x.parentElement) { const c = getComputedStyle(x); st.push(`${x.tagName}:${c.visibility}/${c.display}/${c.opacity}`); } return { r: [r.x, r.y, r.width, r.height], st: st.slice(0, 5), sy: window.scrollY }; }).catch((e) => String(e)) : "no element";
+        console.log("challenge-debug", url.slice(0, 90), JSON.stringify(size), JSON.stringify(dbg), el ? await el.isVisible().catch(() => "err") : "");
+      }
       if (!size) continue;
       lastChallenge = `${(url.match(/hcaptcha|recaptcha|turnstile|cloudflare/i)?.[0] ?? "captcha").toLowerCase()} ${isPuzzle ? "puzzle" : "checkbox"} ${Math.round(size.w)}x${Math.round(size.h)}`;
       return true;
