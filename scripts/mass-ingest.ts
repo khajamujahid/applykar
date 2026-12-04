@@ -235,14 +235,15 @@ async function claim(limit: number, coldAllowed = true): Promise<Company[]> {
   );
   if (!coldAllowed) return hot.rows;
   limit -= hot.rows.length;
-  // never-synced boards first (oldest discovery first); once those are done the slot goes back to the hot tier.
+  // never-synced boards first (never-tried, then least recently tried, so boards that keep failing rotate to the back
+  // instead of pinning the head of the queue); once those are done the slot goes back to the hot tier.
   // Boards without US jobs are not re-fetched here: the watch pass re-checks them with a cheap job-count probe.
   const { rows } = await pool.query<Company>(
     `UPDATE companies SET last_synced_at = now()
      WHERE id IN (
        SELECT id FROM companies
        WHERE enabled AND open_jobs IS NULL AND source = ANY($2::job_source[])
-       ORDER BY created_at
+       ORDER BY last_synced_at NULLS FIRST, created_at
        LIMIT $1 FOR UPDATE SKIP LOCKED)
      RETURNING id, name, slug, source, (open_jobs IS NULL) AS first_sync`,
     [limit, INGEST_SOURCES],
