@@ -5,7 +5,7 @@ import type { Locator, Page } from "playwright";
 import { planForm, savedValue, type FormQuestion } from "@/lib/apply/plan";
 import { ruleAnswer } from "@/lib/profile/rules";
 import { matchOption } from "@/lib/profile/answer-catalog";
-import { hasVerificationChallenge, verificationMissed, type ApplyRequest, type ApplyResult } from "@/lib/apply/browser";
+import { hasVerificationChallenge, lastChallenge, verificationMissed, type ApplyRequest, type ApplyResult } from "@/lib/apply/browser";
 import { blockedResult, challengeResult } from "@/lib/apply/challenge";
 import { parseResumeText } from "@/lib/resume/parse-text";
 
@@ -995,7 +995,7 @@ export async function applyIcims(page: Page, request: ApplyRequest): Promise<App
     await next.click({ force: true });
     await page.waitForTimeout(5000);
     if (await hasVerificationChallenge(page)) {
-      return challengeResult(await shot(page, "icims"));
+      return challengeResult(await shot(page, "icims"), `The form shows a captcha before submit (iCIMS: ${lastChallenge}). Applykar will not bypass it.`);
     }
     // Wait for the next login/profile step so we don't treat the email wall as a finished form.
     frame = await icimsFrame(page);
@@ -1025,7 +1025,7 @@ export async function applyIcims(page: Page, request: ApplyRequest): Promise<App
   // Profile and question pages: fill known answers, stop on unknown required ones.
   for (let step = 0; step < 8; step += 1) {
     if (await hasVerificationChallenge(page)) {
-      return challengeResult(await shot(page, "icims"));
+      return challengeResult(await shot(page, "icims"), `The form shows a captcha before submit (iCIMS: ${lastChallenge}). Applykar will not bypass it.`);
     }
     frame = await icimsFrame(page);
     const questions = (await frame
@@ -1053,7 +1053,7 @@ export async function applyIcims(page: Page, request: ApplyRequest): Promise<App
       else if (tag) await control.fill(answer.value).catch(() => undefined);
     }
     if (await hasVerificationChallenge(page)) {
-      return challengeResult(await shot(page, "icims"));
+      return challengeResult(await shot(page, "icims"), `The form shows a captcha before submit (iCIMS: ${lastChallenge}). Applykar will not bypass it.`);
     }
     const stillOnEmailWall = await frame.locator("input[type='email']").first().isVisible().catch(() => false)
       && (await frame.getByRole("button", { name: /^(next|continue)$/i }).count()) > 0
@@ -1062,7 +1062,7 @@ export async function applyIcims(page: Page, request: ApplyRequest): Promise<App
       await frame.getByRole("button", { name: /^(next|continue)$/i }).first().click({ force: true }).catch(() => undefined);
       await page.waitForTimeout(4000);
       if (await hasVerificationChallenge(page)) {
-        return challengeResult(await shot(page, "icims"));
+        return challengeResult(await shot(page, "icims"), `The form shows a captcha before submit (iCIMS: ${lastChallenge}). Applykar will not bypass it.`);
       }
       continue;
     }
