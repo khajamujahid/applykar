@@ -440,8 +440,8 @@ export function atsDeadlineMs(source: string): number {
   const override = Number(process.env.APPLY_DEADLINE_MS || 0);
   if (override > 0) return override;
   const limits: Record<string, number> = {
-    lever: 60_000,
-    ashby: 60_000,
+    lever: 110_000,
+    ashby: 110_000,
     breezy: 60_000,
     jazzhr: 60_000,
     recruitee: 60_000,
