@@ -73,6 +73,8 @@
     { key: "eeo_race", pattern: /\brace\b|ethnic/i },
     { key: "eeo_veteran", pattern: /veteran|military/i },
     { key: "eeo_disability", pattern: /disabilit/i },
+    { key: "interview_availability", pattern: /(availab\w*|times?|windows?|days?|slots?)\b.{0,40}\binterview(s|ing)?\b(?!.{0,15}(format|preference|virtual|remote))|interview(s|ing)?\b.{0,30}\b(availab\w*|times?|windows?|slots?)/i },
+    { key: "other_paid_work", pattern: /other paid work|any other (paid )?(work|job|employment)|another job|outside (work|employment)|moonlight/i },
     { key: "interview_preference", pattern: /interview (format|preference|availability)|virtual interview/i },
     { key: "availability", pattern: /start date|when can you start|available to (start|begin)|begin work|availability|notice period|earliest (start|date|available)|how soon/i },
     { key: "salary_hourly", pattern: /hourly|per hour|bill rate|\brate\b/i },

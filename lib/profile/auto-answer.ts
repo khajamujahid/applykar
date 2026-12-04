@@ -331,6 +331,8 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     const tools = AI_TOOLS.filter((t) => mentions(corpus, t));
     // B25: level ladders ("I haven't used AI tools" … "I design, build, or lead AI-driven solutions").
     if (options.length > 2 && !options.every((o) => /^(yes|no)\b/i.test(o.trim()))) {
+      // Frequency ladders ("Every day" ... "Less than once a week") are first-hand habits the resume cannot show: he answers.
+      if (options.some((o) => /\b(every ?day|daily|most days|once a (week|month)|weekly|monthly|times a (week|month|day))\b/i.test(o))) return null;
       const builds = /\b(rag|llm|agentic|genai|generative ai|langchain|langgraph)\b/i.test(corpus);
       if (builds) return options.find((o) => /\b(design|build|lead|architect)\b/i.test(o)) ?? options[options.length - 1] ?? null;
       return tools.length ? options.find((o) => /regular|daily|frequent/i.test(o)) ?? null : null;
