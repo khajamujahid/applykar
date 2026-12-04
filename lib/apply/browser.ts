@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Page } from "playwright";
+import type { Frame, Page } from "playwright";
 import type { AnswerRecord } from "@/lib/domain";
 import { DECLINE_RE, matchOption } from "@/lib/profile/answer-catalog";
 import { planForm, type Applicant, type AutoAnswerer, type FormQuestion } from "@/lib/apply/plan";
@@ -71,52 +71,80 @@ async function pageText(page: Page): Promise<string> {
 const BLOCKED_PAGE_RE =
   /403 error|request could not be satisfied|attention required|cf-error|access denied|sorry, you have been blocked|verification required|slide right to secure|unusual activity from your (device|network)|datadome|just a moment\.\.\.|performing security verification|checking your browser before|security check\s+support id/i;
 
-/** True when a visible CAPTCHA / bot-check puzzle is on the page. Invisible badges are ignored. */
+/**
+ * True only when a captcha the person must interact with is actually shown on screen
+ * (a reCAPTCHA/hCaptcha checkbox, an image puzzle, a Turnstile "verify you are human" box).
+ * Invisible / score-only captchas (reCAPTCHA v3 / Enterprise score, invisible v2, hCaptcha invisible)
+ * keep hidden helper frames on the page (visibility:hidden enclave/bframe, off-screen frames):
+ * those are NOT a challenge, so the form is submitted normally and only flagged if a puzzle pops up.
+ */
 export let lastChallenge = "";
+
+/** The frame's <iframe> element (and every ancestor frame) is visible, on screen and big enough to click. */
+async function frameShown(frame: Frame, minW = 80, minH = 50): Promise<{ w: number; h: number } | null> {
+  let size: { w: number; h: number } | null = null;
+  for (let f: Frame | null = frame; f && f.parentFrame(); f = f.parentFrame()) {
+    const el = await f.frameElement().catch(() => null);
+    if (!el) return null;
+    if (!(await el.isVisible().catch(() => false))) return null;
+    const shown = await el
+      .evaluate((node) => {
+        const r = (node as HTMLElement).getBoundingClientRect();
+        for (let n: HTMLElement | null = node as HTMLElement; n; n = n.parentElement) {
+          const s = getComputedStyle(n);
+          if (s.visibility === "hidden" || s.display === "none" || Number(s.opacity) < 0.1) return null;
+        }
+        const doc = (node as HTMLElement).ownerDocument;
+        const pageH = Math.max(doc.documentElement.scrollHeight, doc.body?.scrollHeight ?? 0, window.innerHeight);
+        const pageW = Math.max(doc.documentElement.scrollWidth, window.innerWidth);
+        const top = r.top + window.scrollY;
+        const left = r.left + window.scrollX;
+        // Parked off-page (reCAPTCHA keeps its idle bframe at top:-10000px) => not shown.
+        if (top + r.height <= 0 || left + r.width <= 0 || top >= pageH || left >= pageW) return null;
+        return { w: r.width, h: r.height };
+      })
+      .catch(() => null);
+    if (!shown) return null;
+    if (!size) size = shown;
+  }
+  if (!size || size.w < minW || size.h < minH) return null;
+  return size;
+}
+
+const CHALLENGE_TEXT_RE =
+  /click the \w+ matching|complete the security check|verify you are (a )?human|confirm you are human|i am not a robot|i'm not a robot|place the correct animal|fits the grid pattern|please solve|select all images|slide right to secure/i;
+
 export async function hasVerificationChallenge(page: Page): Promise<boolean> {
   lastChallenge = "";
   for (const frame of page.frames()) {
-    const body = frame.locator("body");
-    const text = await body.innerText().catch(() => "");
-    if (!/click the \w+ matching|complete the security check|verify you are (a )?human|confirm you are human|i am not a robot|place the correct animal|fits the grid pattern|please solve|select all images|slide right to secure/i.test(text)) continue;
-    if (await body.isVisible().catch(() => false)) {
+    const url = frame.url();
+    if (/hcaptcha-enclave|frame=checkbox-invisible|size=invisible/i.test(url)) continue;
+    const isMain = frame === page.mainFrame();
+    const captchaFrame = /challenges\.cloudflare\.com|hcaptcha\.com|recaptcha\/(api2|enterprise)\/(anchor|bframe)/i.test(url);
+    if (captchaFrame) {
+      const isCheckbox = /anchor|frame=checkbox|turnstile|challenges\.cloudflare/i.test(url);
+      const isPuzzle = /bframe|frame=challenge/i.test(url);
+      if (!isCheckbox && !isPuzzle) continue;
+      const size = await frameShown(frame, 80, isCheckbox ? 50 : 150);
+      if (!size) continue;
+      lastChallenge = `${(url.match(/hcaptcha|recaptcha|turnstile|cloudflare/i)?.[0] ?? "captcha").toLowerCase()} ${isPuzzle ? "puzzle" : "checkbox"} ${Math.round(size.w)}x${Math.round(size.h)}`;
+      return true;
+    }
+    // Challenge wording only counts when it is in visible text of a frame that is itself shown.
+    const text = await frame.locator("body").innerText({ timeout: 1_500 }).catch(() => "");
+    if (!CHALLENGE_TEXT_RE.test(text)) continue;
+    if (!isMain && !(await frameShown(frame))) continue;
+    const line = await frame
+      .getByText(CHALLENGE_TEXT_RE)
+      .first()
+      .isVisible()
+      .catch(() => false);
+    if (line) {
       lastChallenge = "challenge text";
       return true;
     }
   }
-  const iframes = page.locator("iframe[src*='hcaptcha'], iframe[src*='recaptcha'], iframe[src*='turnstile'], iframe[src*='challenges.cloudflare']");
-  const count = await iframes.count();
-  for (let i = 0; i < count; i += 1) {
-    const node = iframes.nth(i);
-    const visible = await node.isVisible().catch(() => false);
-    const box = await node.boundingBox().catch(() => null);
-    const src = (await node.getAttribute("src").catch(() => "")) || "";
-    // The reCAPTCHA "I'm not a robot" anchor is ~304x78, so allow shorter frames for anchors/checkboxes.
-    // Cloudflare Turnstile's "Verify you are human" box is ~300x65.
-    const minHeight = /turnstile|challenges\.cloudflare/i.test(src) ? 50 : /anchor|frame=checkbox/i.test(src) ? 70 : 80;
-    if (!visible || !box || box.height < minHeight || box.width < 80) continue;
-    if (/checkbox-invisible|size=invisible/i.test(src)) continue;
-    if (/bframe|frame=challenge|anchor|frame=checkbox|turnstile|challenges\.cloudflare/i.test(src) || box.height >= 150) {
-      lastChallenge = `${(src.match(/hcaptcha|recaptcha|turnstile|cloudflare/i)?.[0] ?? "captcha").toLowerCase()} ${/bframe|challenge/i.test(src) ? "puzzle" : "checkbox"} ${Math.round(box.width)}x${Math.round(box.height)}`;
-      return true;
-    }
-  }
-  // Turnstile (Workable) renders inside a closed shadow root, so CSS cannot see the iframe: check frames directly.
-  for (const frame of page.frames()) {
-    const src = frame.url();
-    if (!/challenges\.cloudflare\.com\/.*turnstile|hcaptcha\.com\/captcha|recaptcha\/(api2|enterprise)\/(anchor|bframe)/i.test(src) || /size=invisible/i.test(src)) continue;
-    const el = await frame.frameElement().catch(() => null);
-    const box = el ? await el.boundingBox().catch(() => null) : null;
-    if (!box || box.width < 80 || box.height < 50) continue;
-    lastChallenge = `${(src.match(/hcaptcha|recaptcha|turnstile/i)?.[0] ?? "captcha").toLowerCase()} ${Math.round(box.width)}x${Math.round(box.height)}`;
-    return true;
-  }
-  const widgets = page.locator(".h-captcha, .g-recaptcha:not([data-size='invisible']), .cf-turnstile");
-  if ((await widgets.count()) === 0) return false;
-  const box = await widgets.first().boundingBox().catch(() => null);
-  const shown = !!box && box.height >= 50 && box.width >= 80 && (await widgets.first().isVisible().catch(() => false));
-  if (shown) lastChallenge = "captcha widget";
-  return shown;
+  return false;
 }
 
 const readInPage = new Function(readFileSync(fileURLToPath(new URL("./read-questions.js", import.meta.url)), "utf8")) as () => FormQuestion[];

@@ -264,6 +264,15 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
   if (/(current|previous|most recent|present) (or (current|previous) )?(employer|company)/i.test(qp) && !/reason|why|leav/i.test(q)) return current?.company ? pick(current.company) : null;
   if (/(current|previous|most recent|present) (or (current|previous) )?(job )?(title|position|role)/i.test(qp)) return current?.role ? pick(current.role) : null;
   if (/\breferr?(ed|al)?\b.*\byou\b|\bwho referred\b|referred by|employee referral/i.test(q)) return options.length ? pick("No") : yesNoStart(q) ? "No" : /name|who/i.test(q) ? "N/A" : null;
+  // "Have you completed the following level of education: Bachelors?": Yes when the resume shows that level or higher.
+  {
+    const lvl = /(?:completed|have|hold|earned|obtained)\b.{0,40}\b(?:level of education|degree)\b[^a-z]{0,5}(?:in |of |:)?\s*(high school|associate|bachelor|master|doctor|ph\.?d)/i.exec(q) ?? /\b(high school|associate|bachelor|master|doctor|ph\.?d)('?s)?( degree)?\b.{0,30}\b(completed|or (higher|above|equivalent))/i.exec(q);
+    if (lvl && yesNoStart(q)) {
+      const rank = (t: string) => (/doctor|ph\.?d/i.test(t) ? 4 : /master|m\.?s\b|mba/i.test(t) ? 3 : /bachelor|b\.?s\b|b\.?tech|b\.?e\b/i.test(t) ? 2 : /associate/i.test(t) ? 1 : /high school/i.test(t) ? 0 : -1);
+      const have = Math.max(-1, ...(ctx.resume?.education ?? []).map((e) => rank(e.degree || "")));
+      if (have >= 0) return pick(have >= rank(lvl[1]!) ? "Yes" : "No");
+    }
+  }
   // Degree dropdowns: the highest degree on the resume, matched to the site's wording.
   if (/^degree\b|highest (level of )?(completed )?(education|degree)|best describes your highest|degree (level|type|obtained|earned)|education level|most recent degree|degree (you|that you) (have )?(obtained|earned|completed|received)/i.test(q)) {
     const degrees = (ctx.resume?.education ?? []).map((e) => e.degree || "");

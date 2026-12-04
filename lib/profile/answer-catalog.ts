@@ -23,18 +23,19 @@ const DECLINE = "Prefer not to say";
 export const ANSWER_CATALOG: CatalogEntry[] = [
   // Contact
   { key: "legal_name", group: "Contact", label: "Legal name", question: "Full legal name", answer: "Khaja Mujahiddin Mohammed", match: /full legal name|^legal name$|signature|sign your name/i },
-  { key: "preferred_name", group: "Contact", label: "Preferred name", question: "Preferred name", answer: "Khaja", match: /preferred (first )?name|nick ?name|name you (go by|prefer)/i },
+  { key: "preferred_full_name", group: "Contact", label: "Preferred first and last name", question: "Preferred first and last name", answer: "Khaja Mujahiddin", match: /preferred (first and last|full) name/i },
+  { key: "preferred_name", group: "Contact", label: "Preferred name", question: "Preferred name", answer: "Khaja", match: /preferred (first )?name(?! and last)|nick ?name|name you (go by|prefer)/i },
   { key: "pronouns", group: "Contact", label: "Pronouns", question: "Pronouns", answer: DECLINE, match: /pronoun/i },
   { key: "sms_consent", group: "Contact", label: "Text message consent", question: "Do you consent to receive text messages about your application?", answer: "Yes", match: /text messag|\bsms\b|receive texts|opt.?in to (text|messages)/i },
   { key: "phone_type", group: "Contact", label: "Phone type", question: "Phone device type", answer: "Mobile", match: /phone (device )?type|type of phone/i },
   { key: "phone", group: "Contact", label: "Phone", question: "Phone number", answer: "", match: /phone|mobile|cell/i },
   { key: "address_line1", group: "Contact", label: "Street address", question: "Street address (line 1)", answer: "", match: /address line ?1|street address|^address$|home address|mailing address|current address|residential address/i },
   { key: "address_line2", group: "Contact", label: "Address line 2", question: "Address line 2 (apt, suite)", answer: "", match: /address line ?2|apartment|\bapt\b|\bsuite\b/i },
-  { key: "location", group: "Contact", label: "Current location", question: "Current location (city, state)", answer: "New Haven, Connecticut, United States", match: /^location\b|current location|where (in [\w .]{2,20} )?are you (currently )?(located|based)|location \(city\)/i },
+  { key: "location", group: "Contact", label: "Current location", question: "Current location (city, state)", answer: "New Haven, Connecticut, United States", match: /^location\b|current location|where (in [\w .]{2,20} )?are you (currently )?(located|based)|location \(city\)|where will you be (located|based|living)/i },
   { key: "city", group: "Contact", label: "City", question: "City", answer: "New Haven", match: /\bcity\b|\btown\b/i },
   { key: "state_region", group: "Contact", label: "State", question: "State", answer: "Connecticut", match: /^(home |current |residential )?state\b|state\/province|province|^region$|state of residence|\bhome state\b|what state|which (u\.?s\.?|us )?state (do|are) you|which (u\.?s\.?|us) state/i },
   { key: "postal_code", group: "Contact", label: "ZIP code", question: "ZIP / postal code", answer: "", match: /postal|\bzip\b/i },
-  { key: "country", group: "Contact", label: "Country", question: "Country of residence", answer: "United States", match: /^country$|country of residence|^country \(|current country|country where you (currently )?(reside|live)|country (you|do you) (currently )?(reside|live)|^country\/region$/i },
+  { key: "country", group: "Contact", label: "Country", question: "Country of residence", answer: "United States", match: /^country$|country of residence|^country \(|current country|country where you (currently )?(reside|live)|(which|what) country (are|do) you (currently )?(based|located|live|reside|living)|country (you|do you) (currently )?(reside|live)|^country\/region$/i },
   { key: "linkedin", group: "Contact", label: "LinkedIn", question: "LinkedIn profile URL", answer: "https://www.linkedin.com/in/khaja-muj-76b529410", match: /linked ?in|link to your social media|social media (profile|link|url)|social (profile|network) (link|url)/i },
   { key: "github", group: "Contact", label: "GitHub", question: "GitHub profile URL", answer: "https://github.com/khajamujahid", match: /git ?hub/i },
   { key: "portfolio", group: "Contact", label: "Portfolio / website", question: "Portfolio or personal website", answer: "https://portfolio-one-theta-71.vercel.app", match: /portfolio|personal (web)?site|^website|website url|\bblog\b|other (website|link|url)/i },
@@ -42,7 +43,7 @@ export const ANSWER_CATALOG: CatalogEntry[] = [
   // Work eligibility
   { key: "essential_functions", group: "Work eligibility", label: "Essential functions (with or without accommodation)", question: "Can you perform the essential functions of the job with or without reasonable accommodation?", answer: "", match: /essential functions|reasonable accommodation/i },
   { key: "age_18", group: "Work eligibility", label: "18 or older", question: "Are you at least 18 years old?", answer: "Yes", match: /\b18\b.*(years|older|age)|over 18|at least 18|age of 18|\b18\+|legal (working )?age|age of majority/i },
-  { key: "sponsorship", group: "Work eligibility", label: "Needs sponsorship", question: "Will you now or in the future require visa sponsorship?", answer: "No. I do not need sponsorship now or in the future.", match: /sponsor|h-?1b/i },
+  { key: "sponsorship", group: "Work eligibility", label: "Needs sponsorship", question: "Will you now or in the future require visa sponsorship?", answer: "No. I do not need sponsorship now or in the future.", match: /sponsor|h-?1b|visa requirement|require (a )?visa/i },
   { key: "green_card_or_citizen", group: "Work eligibility", label: "Green Card holder or U.S. citizen", question: "Are you a Green Card holder or a U.S. citizen?", answer: "Yes", match: /green card holder or|(green card|permanent resident) or (a )?(u\.?s\.? )?citizen|citizen or (a )?(green card|permanent resident|lawful permanent)|are you (a |an )?(u\.?s\.? )?(green card holder|permanent resident|lawful permanent resident)\b/i },
   { key: "us_citizen", group: "Work eligibility", label: "U.S. citizen", question: "Are you a U.S. citizen?", answer: "No. I am a U.S. lawful permanent resident (Green Card holder).", match: /\bu\.?\s?s\.? citizen|united states citizen|are you a citizen|citizenship status/i },
   { key: "immigration_status", group: "Work eligibility", label: "Work authorization type", question: "What is your current work authorization / immigration status?", answer: "U.S. Permanent Resident (Green Card)", match: /immigration status|visa status|current (work )?(authori[sz]ation|visa|immigration) status|type of (work )?(authori[sz]ation|visa)|authori[sz]ation (type|status)/i },
@@ -54,7 +55,7 @@ export const ANSWER_CATALOG: CatalogEntry[] = [
   { key: "interview_availability", group: "Job preferences", label: "Interview availability", question: "When are you available for interviews?", answer: "Monday to Friday, 8 AM to 2 PM Eastern Time", match: /(availab\w*|times?|windows?|days?|slots?)\b.{0,40}\binterview(s|ing)?\b(?!.{0,15}(format|preference|virtual|remote))|interview(s|ing)?\b.{0,30}\b(availab\w*|times?|windows?|slots?)/i },
   { key: "other_paid_work", group: "Job preferences", label: "Other paid work", question: "Do you have other paid work (another job, contract or business)?", answer: "Yes. I am currently employed full-time at Optum.", match: /other paid work|any other (paid )?(work|job|employment)|another job|outside (work|employment)|moonlight/i },
   { key: "interview_preference", group: "Job preferences", label: "Interview preference", question: "Interview format preference", answer: "Remote / virtual interviews preferred", match: /interview (format|preference|availability)|virtual interview/i },
-  { key: "availability", group: "Job preferences", label: "Start date / notice", question: "When can you start? (notice period)", answer: "Immediately", match: /start date|when can you start|available to (start|begin)|begin work|availability|notice period|earliest (start|date|available)|how soon/i },
+  { key: "availability", group: "Job preferences", label: "Start date / notice", question: "When can you start? (notice period)", answer: "Immediately", match: /start date|when (can|could|would) you (start|begin)|available to (start|begin)|begin work|availability|notice period|earliest (start|date|available)|how soon/i },
   { key: "salary_hourly", group: "Job preferences", label: "Hourly rate (C2C)", question: "Desired hourly / C2C rate", answer: "$65 per hour or higher (C2C)", match: /hourly|per hour|bill rate|\brate\b/i },
   { key: "salary_expectation", group: "Job preferences", label: "Desired salary", question: "Desired salary", answer: "$95,000–$120,000 per year (or C2C at $65/hr+)", match: /salary|compensation|pay expectation|desired pay|expected pay|pay range|\bwages?\b/i },
   { key: "employment_type", group: "Job preferences", label: "Employment type", question: "What type of employment are you looking for?", answer: "I prefer corp-to-corp (C2C). I skip W-2-only roles.", match: /employment type|type of employment|corp-?to-?corp|\bc2c\b|\bw-?2\b|\b1099\b|contract or full|engagement type/i },
@@ -80,6 +81,7 @@ export const ANSWER_CATALOG: CatalogEntry[] = [
   { key: "languages", group: "Background", label: "Languages", question: "Which languages do you speak?", answer: "English", match: /languages? (do )?you (speak|know)|spoken languages?|what languages|language proficiency|languages spoken/i },
 
   // Education
+  { key: "degree_year", group: "Education", label: "Year degree conferred", question: "Year your most recent degree was conferred", answer: "2025", match: /year\b.{0,40}\bdegree\b.{0,80}\b(conferred|awarded|completed|received|earned)|degree\b.{0,30}\b(conferred|awarded)\b.{0,20}\byear/i },
   { key: "education_highest", group: "Education", label: "Highest education", question: "Highest level of education", answer: "Master's degree – M.S. in Data Science, University of New Haven", match: /highest (level of )?(education|degree)|education level|level of education|degree (obtained|earned|completed)|master/i },
   { key: "education_bachelors", group: "Education", label: "Bachelor's degree", question: "Bachelor's degree", answer: "B.Tech in Computer Science (May 2012)", match: /bachelor|undergrad/i },
   { key: "field_of_study", group: "Education", label: "Field of study", question: "Field of study / major", answer: "Data Science", match: /field of study|discipline|\bmajor\b/i },
@@ -199,6 +201,11 @@ export function matchOption(value: string, options: string[]): string | null {
     const word = yesNo[1].toLowerCase();
     const choice = opts.find((o) => low(o) === word) ?? opts.find((o) => new RegExp(`^${word}\\b`, "i").test(o.trim()));
     if (choice) return choice;
+    // Sentence options ("I am authorized to work in the U.S. for any employer" / "I require sponsorship"): "Yes" is the one affirmative statement.
+    if (word === "yes") {
+      const positives = opts.filter((o) => /^i (am|do|have|can|will)\b(?! not)(?!n'?t)/i.test(o.trim()) && !/\b(not|never|no longer|require|need)\b/i.test(o));
+      if (positives.length === 1) return positives[0]!;
+    }
     // Sentence options ("I have not previously been employed at Affirm"): "No" is the one negative statement.
     if (word === "no") {
       const negatives = opts.filter((o) => /^i (have|am|do|did|was)( not|n'?t)\b|^i (have )?never\b|^not\b|^none\b/i.test(o.trim()));
