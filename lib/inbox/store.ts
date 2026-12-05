@@ -2,7 +2,7 @@ import { and, asc, desc, eq, gte, ilike, isNotNull, or, sql } from "drizzle-orm"
 import { getDb } from "@/lib/db/client";
 import { inboxMessages, ownerSettings, profiles } from "@/lib/db/schema";
 import { extractApplicationMail, type InboundEmail } from "@/lib/inbox/extract";
-import { listApplications, updateApplicationStatus } from "@/lib/services/applications";
+
 
 export type StoredMail = {
   id: string;
@@ -61,9 +61,12 @@ export async function ingestInboundEmail(message: InboundEmail): Promise<StoredM
   if (!row) throw new Error("Could not store the email");
 
   let applicationId: string | null = null;
-  if (profile && (extracted.kind === "confirmation" || extracted.kind === "interview" || extracted.kind === "rejection")) {
-    const status = extracted.kind === "confirmation" ? "applied" : extracted.kind === "interview" ? "interview" : "rejected";
-    applicationId = await matchApplication(profile.id, extracted.employer, `${message.subject}\n${message.text}`, message.from, status);
+  // Email tracking loop: classify (rules + Gemini) and move the matching application forward. Codes/links are skipped.
+  if (profile && extracted.kind !== "verification") {
+    const { trackMail } = await import("@/lib/inbox/track");
+    const tracked = await trackMail(profile.id, { from: message.from, subject: message.subject, text: message.text }).catch(() => null);
+    applicationId = tracked?.applicationId ?? null;
+    if (tracked && tracked.kind !== "other") await db.update(inboxMessages).set({ aiKind: tracked.kind }).where(eq(inboxMessages.id, row.id)).catch(() => undefined);
   }
   if (applicationId) {
     await db.update(inboxMessages).set({ applicationId }).where(eq(inboxMessages.id, row.id));
@@ -82,27 +85,6 @@ async function fallbackProfile() {
   }
   const first = await db.select().from(profiles).orderBy(asc(profiles.createdAt)).limit(1);
   return first[0];
-}
-
-async function matchApplication(
-  profileId: string,
-  employer: string | null,
-  blob: string,
-  from: string,
-  status: "applied" | "interview" | "rejected",
-): Promise<string | null> {
-  const open = await listApplications(profileId);
-  const haystack = `${employer ?? ""}\n${blob}`.toLowerCase();
-  const match = open.find((item) => {
-    if (item.status === "rejected") return false;
-    if (status === "applied" && (item.status === "applied" || item.status === "interview")) return false;
-    const company = item.companyName.trim().toLowerCase();
-    return company.length >= 3 && haystack.includes(company);
-  });
-  if (!match) return null;
-  const note = `${status} email from ${from}${employer ? ` · ${employer}` : ""}\n${blob.slice(0, 700)}`;
-  await updateApplicationStatus(profileId, match.id, status, { note });
-  return match.id;
 }
 
 export async function listInbox(profileId: string) {

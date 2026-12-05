@@ -82,7 +82,7 @@ export async function queueApply(profileId: string, jobId: string, options: { su
   const existing = await db.select().from(applications).where(and(eq(applications.profileId, profileId), eq(applications.jobId, jobId))).limit(1);
   const current = existing[0];
   const staleApplying = current?.status === "applying" && Date.now() - new Date(current.updatedAt).getTime() > 10 * 60_000;
-  if (current && ["applied", "interview", "offer", "rejected"].includes(current.status)) return { id: current.id, status: current.status };
+  if (current && ["applied", "assessment", "interview", "offer", "rejected"].includes(current.status)) return { id: current.id, status: current.status };
   if (current && current.status === "applying" && !staleApplying) return { id: current.id, status: current.status };
   const job = (await db.select().from(jobs).where(eq(jobs.id, jobId)).limit(1))[0];
   if (!job) throw new Error("Job not found");
@@ -190,7 +190,7 @@ export async function claimQueued(limit: number, onlyId?: string, excludeSources
   const result = await getDb().execute(sql`
     UPDATE applications SET status = 'applying', updated_at = now()
     WHERE id IN (
-      SELECT id FROM applications WHERE status = 'queued' ${onlyId ? sql`AND id = ${onlyId}::uuid` : sql``} ${excludeSql(excludeSources)}
+      SELECT id FROM applications WHERE status = 'queued' AND updated_at <= now() ${onlyId ? sql`AND id = ${onlyId}::uuid` : sql``} ${excludeSql(excludeSources)}
       ORDER BY updated_at ASC LIMIT ${limit} FOR UPDATE SKIP LOCKED
     )
     RETURNING id, profile_id, job_id`);
@@ -334,12 +334,80 @@ export async function sourceLock(source: string): Promise<() => void> {
   return release;
 }
 
+
+/** Errors worth one more try later (network, navigation, browser crash, slow site), not form/answer problems. */
+export const TRANSIENT_RE = /timed? ?out|timeout|net::ERR|navigation failed|target (page, context or browser )?(has been )?closed|browser has been closed|execution context was destroyed|ECONNRESET|socket hang up|\b50[234]\b|per-site time limit|could not read the page|server error \(temporary\)/i;
+/** Backoff before retry n (0-based), minutes; null = no more retries. */
+export function retryBackoffMinutes(n: number): number | null {
+  return [5, 20][n] ?? null;
+}
+
+async function eventCount(id: string, kind: string): Promise<number> {
+  const rows = await getDb().execute(sql`SELECT count(*)::int AS n FROM applications, jsonb_array_elements(events) e WHERE id = ${id}::uuid AND e->>'kind' = ${kind}`);
+  const list = ("rows" in rows ? rows.rows : rows) as { n: number }[];
+  return Number(list[0]?.n ?? 0);
+}
+
+/** Back to Queued, not claimable until `minutes` from now (claimQueued only takes rows with updated_at <= now()). */
+async function requeueLater(id: string, minutes: number, kind: string, text: string) {
+  await getDb().execute(sql`
+    UPDATE applications SET status = 'queued', updated_at = now() + make_interval(mins => ${minutes}),
+      events = coalesce(events, '[]'::jsonb) || jsonb_build_array(jsonb_build_object('at', now(), 'kind', ${kind}::text, 'text', ${text}::text))
+    WHERE id = ${id}::uuid`);
+}
+
+/** Transient failure: re-queue with backoff (5 min, then 20 min); after that it stays Failed. */
+export async function retryTransient(id: string, error: string): Promise<boolean> {
+  if (!TRANSIENT_RE.test(error)) return false;
+  const n = await eventCount(id, "retry_transient");
+  const minutes = retryBackoffMinutes(n);
+  if (minutes == null) return false;
+  await requeueLater(id, minutes, "retry_transient", `Temporary problem (${error.slice(0, 120)}); retry ${n + 1} of 2 in ${minutes} min`);
+  return true;
+}
+
+/**
+ * Per-domain rate limit: one application at a time per ATS host in this process, at least APPLY_HOST_GAP_MS (15s)
+ * between starts on the same host, and at most APPLY_HOST_HOURLY (20) starts per host per hour across runs.
+ */
+const hostState = new Map<string, { busy: boolean; last: number }>();
+export async function hostGate(host: string, gapMs = Number(process.env.APPLY_HOST_GAP_MS || 15_000)): Promise<() => void> {
+  for (;;) {
+    const st = hostState.get(host) ?? { busy: false, last: 0 };
+    const wait = st.busy ? 1_000 : st.last + gapMs - Date.now();
+    if (wait <= 0) {
+      hostState.set(host, { busy: true, last: Date.now() });
+      return () => hostState.set(host, { busy: false, last: Date.now() });
+    }
+    await new Promise((r) => setTimeout(r, Math.min(wait, 2_000)));
+  }
+}
+
+export async function hostStartsLastHour(host: string): Promise<number> {
+  const rows = await getDb().execute(sql`
+    SELECT count(*)::int AS n FROM applications a JOIN jobs j ON j.id = a.job_id, jsonb_array_elements(a.events) e
+    WHERE e->>'kind' = 'applying' AND (e->>'at')::timestamptz > now() - interval '1 hour' AND j.apply_url ILIKE ${`%://${host}/%`}`);
+  const list = ("rows" in rows ? rows.rows : rows) as { n: number }[];
+  return Number(list[0]?.n ?? 0);
+}
+
+/** Another application of this profile to the same posting (same apply URL, or same company + title) already went in. */
+async function alreadyApplied(appId: string, profileId: string, job: { applyUrl: string; companyName: string; title: string }): Promise<boolean> {
+  const rows = await getDb().execute(sql`
+    SELECT 1 FROM applications a JOIN jobs j ON j.id = a.job_id
+    WHERE a.profile_id = ${profileId}::uuid AND a.id <> ${appId}::uuid AND a.status IN ('applied', 'assessment', 'interview', 'rejected')
+      AND (j.apply_url = ${job.applyUrl} OR (lower(j.company_name) = lower(${job.companyName}) AND lower(j.title) = lower(${job.title})))
+    LIMIT 1`);
+  return (("rows" in rows ? rows.rows : rows) as unknown[]).length > 0;
+}
+
 export async function processApplication(
   app: { id: string; profileId: string; jobId: string },
   launch: () => Promise<Browser>,
   shared?: Browser,
 ): Promise<ApplicationStatus> {
   let browser: Browser | null = null;
+  let releaseHost: (() => void) | null = null;
   const t0 = Date.now();
   const secs = () => `${((Date.now() - t0) / 1000).toFixed(1)}s`;
   try {
@@ -363,12 +431,26 @@ export async function processApplication(
       submit = false;
       await addEvent(app.id, "limit", "Daily apply limit reached; the form is filled and held for review instead of submitted");
     }
+    // Idempotency: only the worker that atomically claimed this row (status Applying) may run it.
+    const own = (await getDb().select({ status: applications.status }).from(applications).where(eq(applications.id, app.id)).limit(1))[0];
+    if (own?.status !== "applying") return (own?.status ?? "failed") as ApplicationStatus;
     const job = (await getDb().select().from(jobs).where(eq(jobs.id, app.jobId)).limit(1))[0];
     const target = job ? applyTarget(job) : null;
     const source = target?.source ?? null;
     if (!job || !target || !source) {
       return needsYou("This career site is not supported for background apply yet. Open the original job link to apply.", { missing: ["Unsupported application site"] });
     }
+    if (await alreadyApplied(app.id, app.profileId, job)) {
+      await addEvent(app.id, "skipped", "Skipped: you already applied to this posting (same link or same company and title).", { status: "skipped", missing: ["Already applied"] });
+      return "skipped";
+    }
+    const host = new URL(target.url).hostname.toLowerCase();
+    const hourly = Number(process.env.APPLY_HOST_HOURLY || 20);
+    if ((await hostStartsLastHour(host).catch(() => 0)) >= hourly) {
+      await requeueLater(app.id, 30, "rate_limited", `Paused: ${hourly} applications on ${host} in the last hour; retrying in 30 min so the site is not hammered`);
+      return "queued";
+    }
+    releaseHost = await hostGate(host);
     // L-1: never point the server's Chromium at a private/internal address.
     if (!(await assertPublicUrl(target.url).then(() => true).catch(() => false))) {
       await addEvent(app.id, "failed", "The application link is not a public web address, so Applykar will not open it.", { status: "failed", missing: ["Blocked non-public URL"] });
@@ -430,6 +512,11 @@ export async function processApplication(
         onLlmAccepted: (accepted) => {
           llmDrafts.push(...accepted);
         },
+        agent: true,
+        jobDescription: (await fullDescription(app.jobId).catch(() => "")).slice(0, 3000),
+        onAgentEvent: (text) => {
+          void addEvent(app.id, "agent", text.slice(0, 300)).catch(() => undefined);
+        },
       };
       const deadline = atsDeadlineMs(source);
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -466,7 +553,7 @@ export async function processApplication(
         const n = await saveAutoAnswers(app.profileId, llmDrafts.filter(keep).map((d) => ({ ...d, source: LLM_SOURCE as typeof LLM_SOURCE })), LLM_SOURCE).catch(() => 0);
         await addEvent(app.id, "auto_llm", `AI drafted ${llmDrafts.length} answer${llmDrafts.length > 1 ? "s" : ""} from your resume and the job description${n ? ` (${n} saved to Profiles)` : ""}`).catch(() => undefined);
       }
-      const common = { answers: result.answers ?? [], proofPng: null, proofNote: proofNoteFor(result) };
+      const common = { answers: result.answers ?? [], proofPng: result.proofImage ?? null, proofNote: proofNoteFor(result) };
       if (result.status === "applied") {
         await addEvent(app.id, "applied", `Submitted. The career site confirmed the application (${secs()})`, { ...common, status: "applied", appliedAt: new Date(), missing: [] });
         return "applied";
@@ -513,6 +600,7 @@ export async function processApplication(
         await addEvent(app.id, "skipped", `Skipped: this job posting is closed or was removed by the employer, so it was taken out of your feed (${secs()}).`, { ...common, status: "skipped", missing: ["Posting closed"] });
         return "skipped";
       }
+      if (await retryTransient(app.id, result.error ?? "").catch(() => false)) return "queued";
       await addEvent(app.id, "failed", `${(result.error ?? "The form could not be completed").slice(0, 200)} (${secs()})`, { ...common, status: "failed", missing: result.missing.slice(0, 20) });
       return "failed";
     } finally {
@@ -520,9 +608,11 @@ export async function processApplication(
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : "Apply failed";
+    if (await retryTransient(app.id, message).catch(() => false)) return "queued";
     await addEvent(app.id, "failed", message.slice(0, 200), { status: "failed", proofNote: message.slice(0, 2000) || "Apply failed" }).catch(() => undefined);
     return "failed";
   } finally {
+    releaseHost?.();
     if (!shared) await browser?.close().catch(() => undefined);
   }
 }
@@ -553,7 +643,9 @@ export function atsDeadlineMs(source: string): number {
     // Room for a ~3 minute wait on an emailed sign-in code.
     amazon: 270_000,
   };
-  return limits[source] ?? 90_000;
+  // Headroom for the Tier 2 form agent (a few Gemini steps) on the hosted-form ATSs.
+  const agentRoom = process.env.APPLY_AGENT === "0" || ["workday", "icims", "amazon"].includes(source) ? 0 : 60_000;
+  return (limits[source] ?? 90_000) + agentRoom;
 }
 
 /** How many times this application was re-queued because the browser would not start. */
@@ -657,14 +749,14 @@ export async function drainQueue(
   const secret = process.env.WORKER_SECRET || process.env.CRON_SECRET;
   if (allIds) {
     // A targeted batch hands the rest of its own ids to a fresh run (never tops the queue up with other jobs).
-    const left = allIds.length ? await getDb().execute(sql`SELECT id FROM applications WHERE status = 'queued' AND id = ANY(${sql.param(allIds)}::uuid[]) ${excludeSql(exclude)}`) : { rows: [] };
+    const left = allIds.length ? await getDb().execute(sql`SELECT id FROM applications WHERE status = 'queued' AND updated_at <= now() AND id = ANY(${sql.param(allIds)}::uuid[]) ${excludeSql(exclude)}`) : { rows: [] };
     const leftIds = (("rows" in left ? left.rows : left) as { id: string }[]).map((r) => r.id);
     if (leftIds.length && secret && options.origin) {
       await fetch(`${options.origin}/api/apply/run`, { method: "POST", headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" }, body: JSON.stringify({ ids: leftIds }), signal: AbortSignal.timeout(5_000) }).catch(() => undefined);
     }
     return processed;
   }
-  const remaining = await getDb().execute(sql`SELECT 1 FROM applications WHERE status = 'queued' ${excludeSql(exclude)} LIMIT 1`);
+  const remaining = await getDb().execute(sql`SELECT 1 FROM applications WHERE status = 'queued' AND updated_at <= now() ${excludeSql(exclude)} LIMIT 1`);
   const rows = "rows" in remaining ? remaining.rows : remaining;
   if ((rows as unknown[]).length && secret && options.origin) {
     await fetch(`${options.origin}/api/apply/run`, { method: "POST", headers: { authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(5_000) }).catch(() => undefined);

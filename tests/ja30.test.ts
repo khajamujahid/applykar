@@ -151,7 +151,7 @@ describe("ATS deadlines", () => {
   it("Breezy, JazzHR and Recruitee get 90s", async () => {
     const { atsDeadlineMs } = await import("@/lib/apply/pipeline");
     delete process.env.APPLY_DEADLINE_MS;
-    for (const k of ["breezy", "jazzhr", "recruitee"]) expect(atsDeadlineMs(k)).toBe(90_000);
+    for (const k of ["breezy", "jazzhr", "recruitee"]) expect(atsDeadlineMs(k)).toBe(150_000);
   });
 });
 

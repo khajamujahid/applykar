@@ -14,7 +14,9 @@ export async function POST(request: Request) {
   if (!token || !allowed.some((secret) => safeEqual(token, secret))) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const gmail = await syncGmail({ newerThan: "1d", max: 15 }).catch(() => ({ imported: 0, skipped: "Gmail sync failed" }));
+  // Optional {"track": true}: the post-submission tracking sweep (3 days, 40 messages) instead of the quick code check.
+  const body = (await request.json().catch(() => ({}))) as { track?: boolean };
+  const gmail = await syncGmail(body.track ? { newerThan: "3d", max: 40 } : { newerThan: "1d", max: 15 }).catch(() => ({ imported: 0, skipped: "Gmail sync failed" }));
   const imap = await pollImapInbox().catch(() => ({ imported: 0, skipped: "IMAP poll failed" }));
   return Response.json({ gmail, imap });
 }

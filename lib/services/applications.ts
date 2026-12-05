@@ -13,6 +13,7 @@ const RANK: Record<ApplicationStatus, number> = {
   applying: 1,
   ready_for_review: 1,
   applied: 2,
+  assessment: 3,
   interview: 3,
   rejected: 4,
   withdrawn: 4,

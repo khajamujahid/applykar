@@ -67,6 +67,7 @@ export const APPLICATION_STATUSES = [
   "queued",
   "ready_for_review",
   "applied",
+  "assessment",
   "interview",
   "rejected",
   "applying",

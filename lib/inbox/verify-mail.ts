@@ -160,7 +160,7 @@ export function gmailVerifier(opts: {
   const now = opts.now ?? Date.now;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const timeoutMs = opts.timeoutMs ?? Number(process.env.VERIFY_WAIT_MS || 180_000);
-  const intervalMs = opts.intervalMs ?? Number(process.env.VERIFY_POLL_MS || 10_000);
+  const intervalMs = opts.intervalMs ?? Number(process.env.VERIFY_POLL_MS || 5_000);
   const graceMs = opts.graceMs ?? 90_000;
   const used = new Set<string>();
   const tokens = new Map<string, { token: string; expiresAt: number }>();

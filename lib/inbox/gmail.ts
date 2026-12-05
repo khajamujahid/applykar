@@ -42,7 +42,7 @@ async function syncOne(
   if (!token.access_token) return { imported: 0, codes: 0, skipped: "Gmail token refresh failed" };
 
   const query = encodeURIComponent(
-    `newer_than:${options.newerThan ?? "21d"} (verification OR verify OR code OR passcode OR confirm OR application OR interview OR unfortunately)`,
+    `newer_than:${options.newerThan ?? "21d"} (verification OR verify OR code OR passcode OR confirm OR application OR interview OR unfortunately OR assessment OR hackerrank OR codesignal OR hirevue OR candidate)`,
   );
   const listResponse = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${options.max ?? 25}&q=${query}`, {
     headers: { authorization: `Bearer ${token.access_token}` },

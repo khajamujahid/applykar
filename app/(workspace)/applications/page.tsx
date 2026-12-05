@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 
 const TABS: { key: string; label: string; statuses?: ApplicationStatus[]; captcha?: boolean }[] = [
   { key: "all", label: "All" },
-  { key: "applied", label: "Applied", statuses: ["applied", "interview"] },
+  { key: "applied", label: "Applied", statuses: ["applied", "assessment", "interview"] },
   { key: "applying", label: "Applying", statuses: ["queued", "applying", "ready_for_review"] },
   { key: "captcha", label: "Needs you: captcha", statuses: ["needs_info"], captcha: true },
   { key: "needs_info", label: "Needs info", statuses: ["needs_info"], captcha: false },
@@ -47,7 +47,7 @@ export default async function AppliedPage({ searchParams }: { searchParams: Prom
   const count = (s: ApplicationStatus[]) => rows.filter((r) => s.includes(r.status)).length;
   const captchaRows = rows.filter((r) => r.status === "needs_info" && needsCaptchaLabel(r.missing)).length;
   const stats = [
-    { label: "Applied", value: count(["applied", "interview"]) },
+    { label: "Applied", value: count(["applied", "assessment", "interview"]) },
     { label: "Applying", value: count(["queued", "applying", "ready_for_review"]) },
     { label: "Needs you: captcha", value: captchaRows },
     { label: "Needs info", value: count(["needs_info"]) - captchaRows },

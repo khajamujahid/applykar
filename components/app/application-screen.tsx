@@ -274,6 +274,23 @@ export function ApplicationScreen({
               ) : null}
             </section>
             <section className="space-y-5">
+              {app.hasProof || app.answers.length ? (
+                <div className="rounded-xl border border-border p-5">
+                  <h3 className="text-[15px] font-semibold">Proof</h3>
+                  {app.hasProof ? (
+                    <a href={`/api/applications/${app.id}/proof`} target="_blank" rel="noreferrer">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={`/api/applications/${app.id}/proof`} alt="Confirmation screenshot" className="mt-3 max-h-72 w-full rounded-lg border border-border object-cover object-top" />
+                    </a>
+                  ) : (
+                    <p className="mt-2 text-[13px] text-muted-foreground">No confirmation screenshot yet.</p>
+                  )}
+                  <div className="mt-3 flex gap-4 text-[13px]">
+                    {app.hasProof ? <a className="font-medium text-[#2f2496] underline" href={`/api/applications/${app.id}/proof`} target="_blank" rel="noreferrer">Open screenshot</a> : null}
+                    <a className="font-medium text-[#2f2496] underline" href={`/api/applications/${app.id}/proof?format=json`} target="_blank" rel="noreferrer">Questions &amp; answers (JSON)</a>
+                  </div>
+                </div>
+              ) : null}
               <div className="rounded-xl border border-border p-5">
                 <h3 className="text-[15px] font-semibold">Answers submitted</h3>
                 {app.answers.length === 0 ? <p className="mt-2 text-[13px] text-muted-foreground">Answers appear after the form is filled.</p> : null}

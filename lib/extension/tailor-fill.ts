@@ -11,7 +11,7 @@ import type { ResumeData } from "@/lib/resume/types";
 import { getAnswers, getProfile, saveAutoAnswers } from "@/lib/services/profiles";
 import type { chat } from "@/lib/ai/gateway";
 
-const DONE = ["applied", "interview", "offer", "rejected"];
+const DONE = ["applied", "assessment", "interview", "offer", "rejected"];
 
 /** "https://jobs.lever.co/linear/abc" -> "Linear"; used only when the page gave no company name. */
 export function companyFromUrl(url: string): string {

@@ -449,5 +449,5 @@
     return fields.length === 0;
   }
 
-  globalThis.ApplykarFill = { Matcher: Matcher, pass: pass, b64ToFile: b64ToFile, looksSubmitted: looksSubmitted, norm: norm, similarity: similarity, collectUnanswered: collectUnanswered, isRequiredControl: isRequiredControl, questionOf: questionOf, visible: visible, textOf: textOf };
+  globalThis.ApplykarFill = { Matcher: Matcher, pass: pass, b64ToFile: b64ToFile, looksSubmitted: looksSubmitted, norm: norm, similarity: similarity, collectUnanswered: collectUnanswered, isRequiredControl: isRequiredControl, questionOf: questionOf, visible: visible, textOf: textOf, nativeSet: nativeSet, fillSelect: fillSelect, fillCombobox: fillCombobox, setFile: setFile };
 })();

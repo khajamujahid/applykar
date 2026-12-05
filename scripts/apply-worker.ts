@@ -89,7 +89,22 @@ async function tick() {
   // Also work the per-job application queue (Apply button / answers saved) as a backup to the in-app run.
   const { drainQueue } = await import("../lib/apply/pipeline");
   const apps = await drainQueue(() => chromium.launch({ headless: true }) as never, { budgetMs: 10 * 60_000, concurrency, laneJitterMs: [1_500, 3_500] });
+  await trackReplies();
   return items.length + apps;
+}
+
+/** Post-submission email tracking sweep: the site (which holds the Gmail OAuth client) syncs and classifies replies. */
+async function trackReplies() {
+  const base = process.env.APPLYKAR_URL;
+  const secret = process.env.WORKER_SECRET;
+  if (!base || !secret) return;
+  const r = await fetch(`${base.replace(/\/$/, "")}/api/worker/inbox-sync`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+    body: JSON.stringify({ track: true }),
+    signal: AbortSignal.timeout(60_000),
+  }).catch(() => null);
+  console.log(JSON.stringify({ evt: "mail_track", status: r?.status ?? null }));
 }
 
 async function main() {

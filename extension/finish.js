@@ -156,6 +156,7 @@
       submitState = "fields";
       banner({ title: needs ? "Waiting for you: answer the highlighted questions." : "Waiting for you: fill the highlighted fields.", sub: listLabels(ev.fields) + ". I'll press Submit once they're done.", warn: true, step: tf() ? 2 : null, cancel: true });
     } else if (ev.state === "captcha") {
+      if (submitState !== "captcha") { try { chrome.runtime.sendMessage({ type: "needs-click", title: packet ? packet.title + " · " + packet.company : "" }); } catch (e) {} }
       submitState = "captcha";
       banner({ title: "Waiting for you: complete the captcha.", sub: "I never touch the captcha. As soon as it is done I'll press Submit.", warn: true, step: tf() ? 2 : null, cancel: true });
     } else if (ev.state === "manual") {
@@ -171,15 +172,62 @@
     }
   }
 
+  // ---- hands agent (map-fields) + emailed codes ----
+  var agentRounds = 0, agentBusy = false, agentLastAt = 0, agentSeen = {}, agentPrev = { rejected: [], failed: [] };
+  var WORKDAY = /\.(myworkdayjobs|myworkdaysite)\.com$/i.test(location.hostname);
+  function agentStep(ev) {
+    var A = globalThis.ApplykarAgent;
+    if (!A || !isTop && !document.querySelector("form") || agentBusy || agentRounds >= 10 || Date.now() - agentLastAt < 4000 || aiUnavailable) return false;
+    var snap = A.snapshot();
+    if (!snap.nodes.length) return false;
+    var empty = (ev.fields || []).map(function (f) { return f.label; });
+    var key = A.fingerprint(snap) + "#" + empty.join("|");
+    agentSeen[key] = (agentSeen[key] || 0) + 1;
+    if (agentSeen[key] > 2) return false; // same page, same empties: stop looping and hand it to you
+    agentBusy = true; agentRounds++; agentLastAt = Date.now();
+    if (isTop) banner({ title: "Working through the form…", sub: "Applykar's agent is filling step " + (snap.steps[0] || agentRounds) + ". I never touch captchas or the final Submit.", step: tf() ? 2 : null, cancel: true });
+    chrome.runtime.sendMessage({ type: "agent-map", body: { url: snap.url, title: snap.title, headings: snap.headings, steps: snap.steps, errors: snap.errors, fields: snap.nodes, empty: empty, final: ev.state === "fields" || ev.state === "captcha", resume: Boolean(packet && packet.resumeB64), rejected: agentPrev.rejected, failed: agentPrev.failed } }).then(async function (r) {
+      if (!r || r.error) { if (r && r.ai === "unavailable") aiUnavailable = true; return; }
+      var actions = (r.actions || []).filter(function (a) { return !(WORKDAY && a.action === "click"); }); // workday.js owns Workday's Next
+      var out = await A.execute(actions, packet && packet.resumeB64 ? resumeFile() : null);
+      agentPrev = { rejected: r.refused || [], failed: out.failed };
+      if (out.ran) lastFillAt = Date.now();
+      (r.needs_info || []).forEach(function (q) { flaggedLabels.push(q); });
+    }).catch(function () {}).finally(function () { agentBusy = false; setTimeout(tick, 800); });
+    return true;
+  }
+
+  var otpBusy = false, otpDone = 0;
+  function otpStep() {
+    var A = globalThis.ApplykarAgent;
+    if (!A || otpBusy || otpDone >= 2) return false;
+    var field = A.otpField();
+    if (!field || !field.input) return false;
+    otpBusy = true; otpDone++;
+    if (isTop) banner({ title: "Waiting for the emailed code…", sub: "Applykar reads it from your connected Gmail and types it in (up to 3 minutes).", step: tf() ? 2 : null, cancel: true });
+    chrome.runtime.sendMessage({ type: "otp-wait", since: Date.now() - 120000 }).then(function (r) {
+      if (r && r.code) { A.typeCode(field, r.code); lastFillAt = Date.now(); if (isTop) banner({ title: "Code entered.", sub: "Continuing the application…", step: tf() ? 2 : null }); }
+      else if (isTop) banner({ title: "No code arrived.", sub: (r && r.reason) || "Type the emailed code yourself, then I'll continue.", warn: true, step: tf() ? 2 : null });
+    }).catch(function () {}).finally(function () { otpBusy = false; });
+    return true;
+  }
+
   function autoStep() {
     if (applied || autoStopped || !autoSubmitOn || !started || ticking || countdown) return;
     var S = globalThis.ApplykarSubmit;
     if (!S) return;
     if (clickedAt && Date.now() - clickedAt < 9000) return;
     if (Date.now() - lastFillAt < 2500) return;
+    if (otpStep()) return;
     var ev = S.evaluate();
-    if (ev.state === "no-form") return;
-    if (ev.state !== "ready") { showSubmit(ev); return; }
+    if (ev.state !== "captcha" && submitState === "captcha") { try { chrome.runtime.sendMessage({ type: "clear-click" }); } catch (e) {} }
+    if (ev.state === "no-form") { agentStep(ev); return; }
+    if (ev.state !== "ready") {
+      // Multi-step form or fields the rules could not fill: let the hands agent try before asking you.
+      if ((ev.state === "no-submit" || (ev.state === "fields" && !ev.fields.some(function (f) { return f.why === "needs you"; }))) && agentStep(ev)) return;
+      showSubmit(ev);
+      return;
+    }
     if (submitClicks >= 2) { stopAuto("I pressed Submit twice and the page did not confirm. Check the form and press Submit yourself."); return; }
     S.clearHighlights();
     submitState = "countdown";
@@ -242,6 +290,7 @@
     if (!msg) return;
     if (msg.type === "tf-run") { if (!started) boot(); return; }
     if (msg.type === "tf-cancel") { if (!isTop) stopAuto("", true); return; }
+    if (msg.type === "show-captcha") { if (globalThis.ApplykarAgent) globalThis.ApplykarAgent.showCaptcha(); return; }
     if (!isTop) return;
     if (msg.type === "finish-filled-from-frame") { filledTotal += msg.n; report(); }
     if (msg.type === "finish-done") banner({ title: "Done. Submitted and marked as applied in Applykar.", sub: "You can close this tab.", done: true, step: tf() ? 3 : null });

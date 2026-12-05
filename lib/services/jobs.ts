@@ -287,7 +287,7 @@ export async function searchJobs(profileId: string, filters: JobFilters = {}, op
     }
   }
   if (tab === "liked") stateWhere.push(eq(jobStates.saved, true));
-  if (tab === "applied") stateWhere.push(inArray(applications.status, ["applied", "interview", "rejected"]));
+  if (tab === "applied") stateWhere.push(inArray(applications.status, ["applied", "assessment", "interview", "rejected"]));
   if (tab === "external") jobWhere.push(eq(jobs.source, "captured"));
   if (tab === "recommended" && !filters.q && !filters.savedOnly) {
     // Precomputed at ingest (jobs_relevant_posted_idx). Avoid title regex / skill_tags in this SQL so the capped count can walk the index.

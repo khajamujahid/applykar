@@ -51,9 +51,19 @@ export type ApplyRequest = {
   llmAnswer?: LlmAnswerer;
   /** Called with the LLM answers that were accepted into the form (saved as "auto_llm"). */
   onLlmAccepted?: (answers: LlmDraft[]) => void;
+  /** Tier 2 LLM DOM agent (multi-step forms, controls the adapters could not fill). Off when false or APPLY_AGENT=0. */
+  agent?: boolean;
+  /** Job description excerpt for the agent. */
+  jobDescription?: string;
+  onAgentEvent?: (text: string) => void;
 };
 
 /** Non-English forms are skipped (he applies in English only); planned answers stay unasked. */
+const CAPTCHA_MISSING_TEXT = "Needs you: captcha";
+export function agentAllowed(request: ApplyRequest): boolean {
+  return request.agent !== false && process.env.APPLY_AGENT !== "0" && Boolean(request.llmAnswer || process.env.GEMINI_API_KEY || process.env.AI_GATEWAY_API_KEY);
+}
+
 export function nonEnglishResult(): ApplyResult {
   return { status: "skipped", missing: [NON_ENGLISH_MISSING], proofNote: "Skipped: the application form is not in English (Dutch/German/French/Spanish labels). Open the original job link if you want to apply.", screenshotPath: null };
 }
@@ -78,6 +88,10 @@ export type ApplyResult = {
   error?: string;
   /** Questions answered from the resume during this run (to save as "Auto from resume"). */
   auto?: { key: string | null; question: string; answer: string }[];
+  /** Full-page confirmation screenshot (JPEG/PNG bytes) captured after a confirmed submit. */
+  proofImage?: Buffer | null;
+  /** LLM form-agent step log (no answers or secrets). */
+  agent?: string[];
 };
 
 
@@ -292,7 +306,7 @@ export function pickComboOption(value: string, texts: string[], label = ""): num
   return -1;
 }
 
-async function fillControl(page: Page, id: string, value: string, label?: string): Promise<void> {
+export async function fillControl(page: Page, id: string, value: string, label?: string): Promise<void> {
   if (label && GENERATED_ID.test(id)) {
     // Generated ids change on re-render (BambooHR); go straight to the field by its label.
     const byLabel = page.getByLabel(label.replace(/\s*\*$/, ""), { exact: false }).first();
@@ -504,7 +518,7 @@ export function isNotApplicationField(label: string): boolean {
 }
 
 export function closedPage(text: string): boolean {
-  return /couldn'?t find anything here|no longer (available|accepting|open)|(posting|job|position) (has been |was )?(closed|filled|removed)|page not found|\b404\b|cannot be viewed at this time|(has either been |been )deleted or is no longer available/i.test(text);
+  return /couldn'?t find anything here|no longer (available|accepting|open)|job you are looking for (is|was|has)|(posting|job|position) (has been |was )?(closed|filled|removed)|page not found|\b404\b|cannot be viewed at this time|(has either been |been )deleted or is no longer available/i.test(text);
 }
 
 /** Visible password prompt = account wall. Clicks a guest option when offered. */
@@ -613,6 +627,19 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
       }
     }
   }
+  // ATS fingerprint by DOM: a company page that embeds a supported ATS form in an iframe is followed to the form's host.
+  if (!options?.skipNavigation) {
+    const { detectAts } = await import("@/lib/apply/detect");
+    const det = await detectAts(page).catch(() => null);
+    if (det?.via === "dom") request.onAgentEvent?.(`ATS detected by page signature: ${det.source} (${det.signature})`);
+    if (det?.embedUrl && det.source === request.source) {
+      try {
+        assertApplyHost(det.embedUrl, request.source);
+        await page.goto(det.embedUrl, { waitUntil: "domcontentloaded", timeout: 30_000 });
+        await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
+      } catch { /* stay on the page */ }
+    }
+  }
   mark("form ready");
   // Account walls (Taleo register step, SuccessFactors sign-in): take guest apply when offered, else stop fast.
   const wall = await accountWall(page);
@@ -642,6 +669,19 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     const closed = closedPage(text);
     if (closed) return { status: "failed", missing: [], proofNote: null, screenshotPath: null, error: "This job posting is closed or was removed by the employer." };
     if (blocked) return blockedResult(null, "The career site blocked the application form (CloudFront or WAF). Status: blocked. Open the original job link to apply.");
+    // Custom portals: let the DOM agent find the form (Apply / Start application) and walk it.
+    if (agentAllowed(request)) {
+      const { runFormAgent } = await import("@/lib/apply/form-agent");
+      const out = await runFormAgent(page, request, { startFilled: false, maxSteps: 6, onEvent: request.onAgentEvent, jobDescription: request.jobDescription });
+      if (out.status === "captcha") return { ...challengeResult(null, "The form shows a captcha. Applykar will not bypass it.", out.filled), agent: out.log };
+      if (out.status === "verification_missed") return { ...verificationMissed(request, out.verificationKind ?? "code", null), agent: out.log };
+      if (out.status === "ready" && out.filled.length >= 2) {
+        if (!request.submit) return { status: "ready", missing: [], proofNote: "Form filled by the form agent. Submit is off.", screenshotPath: null, answers: out.filled, agent: out.log };
+        return submitAndConfirm(page, request, out.filled, async () => undefined, null, out.log);
+      }
+      if (out.status === "needs_info") return { status: "skipped", missing: out.missing, proofNote: `Needs you: ${out.missing.join("; ")}`, screenshotPath: null, answers: out.filled, agent: out.log };
+      return { status: "failed", missing: [], proofNote: null, screenshotPath: null, error: `No application form was found (form agent: ${out.reason}).`, agent: out.log };
+    }
     return { status: "failed", missing: [], proofNote: null, screenshotPath: null, error: closed ? "This job posting is closed or was removed by the employer." : "No application form was found." };
   }
   if (isNonEnglishForm(questions.filter((q) => q.kind !== "file").map((q) => q.label))) return nonEnglishResult();
@@ -697,6 +737,215 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     const up = await uploadResumeStep();
     if (up) return up;
   }
+  await fillPlanned(page, plan, snap, mark);
+  await snap();
+  mark("filled");
+  const filled = await shownAnswers(page, plan);
+  if (request.resumeFilePath && !resumeDone && (await page.locator("input[type='file']").count()) > 0) {
+    const up = await uploadResumeStep();
+    if (up) return up;
+    if (resumeDone) filled.push({ question: "Resume", answer: resumeDone });
+    // A required "list your certifications and upload a copy" file box: attach the resume that lists them.
+    if (resumeDone && /certifications?\b/i.test(request.resumeText)) {
+      const n = await uploadResumeForCertifications(page, request.resumeFilePath).catch(() => 0);
+      if (n) filled.push({ question: "Certifications (resume attached)", answer: resumeDone });
+    }
+  } else if (!resumeDone && !request.resumeFilePath && plan.resume && request.resumeText.trim()) {
+    const directory = path.join(os.tmpdir(), "applykar", "resumes");
+    await mkdir(directory, { recursive: true });
+    const filename = request.resumeFilename?.replace(/[^\w.-]+/g, "-") || "resume.txt";
+    const resumePath = path.join(directory, filename.endsWith(".txt") || filename.endsWith(".pdf") || filename.endsWith(".docx") ? filename : `${filename}.txt`);
+    if (resumePath.endsWith(".txt")) await writeFile(resumePath, request.resumeText);
+    const file = page.locator("input[type='file']").first();
+    if ((await file.count()) > 0 && resumePath.endsWith(".txt")) await file.setInputFiles(resumePath);
+  }
+  if (resumeDone && !filled.some((f) => f.question === "Resume")) filled.push({ question: "Resume", answer: resumeDone });
+  mark("resume");
+  // Tier 2: LLM DOM agent for multi-step forms and controls the adapters could not fill (never for hard-sensitive items).
+  let agentLog: string[] | undefined;
+  if (agentAllowed(request)) {
+    const empty0 = await emptyRequiredFields(page).catch(() => [] as string[]);
+    const flow0 = await flowPosition(page, request.source);
+    const { isProtectedLabel, knownValue, runFormAgent } = await import("@/lib/apply/form-agent");
+    const hard = [...plan.missing.filter((m) => isProtectedLabel(m) && !knownValue(m, request)), ...(plan.needsYou ?? []).map((n) => n.question).filter((q) => plan.missing.includes(q))];
+    const multi = Boolean(flow0.issue) && !/No Submit button/i.test(flow0.issue ?? "");
+    if (!hard.length && !plan.missing.includes(CAPTCHA_MISSING_TEXT) && (multi || empty0.length)) {
+      const out = await runFormAgent(page, request, { startFilled: true, plan, onEvent: request.onAgentEvent, jobDescription: request.jobDescription });
+      agentLog = out.log;
+      for (const f of out.filled) if (!filled.some((x) => x.question === f.question)) filled.push(f);
+      if (out.status === "captcha") {
+        await shoot();
+        return { ...challengeResult(screenshotPath, `The form shows a captcha (${lastChallenge || "agent"}). Applykar will not bypass it.`, filled), agent: agentLog };
+      }
+      if (out.status === "verification_missed") return { ...verificationMissed(request, out.verificationKind ?? "code", screenshotPath), agent: agentLog };
+      if (out.status === "ready") {
+        plan.missing = [];
+        plan.ready = true;
+      } else {
+        plan.missing = [...new Set(out.missing.length ? out.missing : plan.missing)];
+        plan.ready = false;
+        if (out.status === "stuck") plan.missing.push(`Form agent stopped: ${out.reason}`.slice(0, 200));
+      }
+    }
+  }
+  // Never report ready while a required control (text, select, combobox, radio group, checkbox) is still empty.
+  const emptyRequired = await emptyRequiredFields(page).catch(() => [] as string[]);
+  const already = new Set(plan.missing.map((m) => m.toLowerCase().replace(/[\s*:]+$/g, "").trim()));
+  for (const label of emptyRequired) {
+    const key = label.toLowerCase().replace(/[\s*:]+$/g, "").trim();
+    if (already.has(key) || [...already].some((m) => m && (m.includes(key) || key.includes(m)))) continue;
+    already.add(key);
+    plan.missing.push(label);
+  }
+  if (emptyRequired.length && plan.ready) plan.ready = false;
+  // Final-page check: ready only on the last page of the flow (a Submit is visible and no Next/Continue).
+  const flow = await flowPosition(page, request.source);
+  if (flow.issue) {
+    plan.missing.push(flow.issue);
+    plan.ready = false;
+  }
+  if (!plan.ready || !request.submit) {
+    await shoot();
+    const note = !plan.ready
+      ? `Filled known answers. Did not submit. Unanswered: ${plan.missing.join("; ")}${plan.needsYou?.length ? `. Needs you: ${plan.needsYou.map((n) => `${n.question.slice(0, 80)} (${n.reason})`).join("; ")}` : ""}`
+      : `Form filled from saved answers. Submit is off.${plan.needsYou?.length ? ` Left for you: ${plan.needsYou.map((n) => `${n.question.slice(0, 80)} (${n.reason})`).join("; ")}` : ""}`;
+    return { status: plan.ready ? "ready" : "skipped", missing: plan.missing, proofNote: note, screenshotPath, answers: filled, agent: agentLog };
+  }
+  return submitAndConfirm(page, request, filled, shoot, screenshotPath, agentLog);
+}
+
+/** Text that proves the application went through: a thank-you message or an application/reference id. */
+export const APP_ID_RE = /\b(application|reference|confirmation|candidate)\s*(id|number|no\.?|#)\s*[:#]?\s*[A-Z0-9][A-Z0-9-]{3,}/i;
+export function confirmed(text: string): boolean {
+  return CONFIRM_RE.test(text) || APP_ID_RE.test(text);
+}
+
+/** Full-page JPEG of the confirmation screen (viewport when the page is very long). Never throws. */
+export async function confirmationShot(page: Page): Promise<Buffer | null> {
+  if (page.isClosed()) return null;
+  try {
+    const full = await page.screenshot({ fullPage: true, type: "jpeg", quality: 60, timeout: 10_000 });
+    if (full.length <= 1_200_000) return full;
+  } catch { /* fall back to the viewport */ }
+  return page.screenshot({ fullPage: false, type: "jpeg", quality: 60, timeout: 6_000 }).catch(() => null);
+}
+
+/** Pre-flight passed: captcha check, Submit, emailed code/link, confirmation + proof. */
+export async function submitAndConfirm(
+  page: Page,
+  request: ApplyRequest,
+  filled: { question: string; answer: string }[],
+  shoot: () => Promise<void>,
+  screenshotPath: string | null,
+  agentLog?: string[],
+): Promise<ApplyResult> {
+  if (await hasVerificationChallenge(page)) {
+    await shoot();
+    return challengeResult(screenshotPath, `The form shows a captcha before submit (${lastChallenge}). Applykar will not bypass it.`, filled);
+  }
+  await dismissOverlays(page);
+  const submitBtn = await findSubmitButton(page);
+  if (!submitBtn) {
+    await shoot();
+    return { status: "failed", missing: [], proofNote: null, screenshotPath, error: "Could not find the form's submit button.", answers: filled };
+  }
+  await submitBtn.scrollIntoViewIfNeeded({ timeout: 3_000 }).catch(() => undefined);
+  if (process.env.APPLY_TRIAL === "1") {
+    // Test mode: prove the button is clickable without submitting.
+    const ok = await submitBtn.click({ trial: true, timeout: 5_000 }).then(() => true).catch((e: Error) => e.message.split("\n")[0]);
+    return { status: ok === true ? "ready" : "failed", missing: [], proofNote: `trial click: ${ok === true ? "clickable" : ok}`, screenshotPath, answers: filled };
+  }
+  await submitBtn.click({ timeout: 8_000 }).catch(async () => {
+    // A late cookie bar or sticky footer can cover the button: clear overlays and retry once.
+    await dismissOverlays(page);
+    await submitBtn.click({ timeout: 8_000 });
+  });
+  await waitForOutcome(page, submitBtn);
+  // Greenhouse emails an 8-character security code into split boxes (security-input-0..7).
+  const splitCode = page.locator("input[id^='security-input-']");
+  if ((await splitCode.count()) > 0 && request.verification) {
+    const code = await request.verification.getCode(request.employer);
+    if (!code) {
+      await shoot();
+      return verificationMissed(request, "code", screenshotPath);
+    }
+    const submitCode = async () => {
+      await page.locator("button[type='submit'], input[type='submit'], button:has-text('Submit application')").first().click();
+      await page.waitForFunction((re) => new RegExp(re, "i").test(document.body?.innerText ?? ""), CONFIRM_RE.source, { timeout: 15_000 }).catch(() => undefined);
+    };
+    await typeSplitCode(page, splitCode, code);
+    await submitCode();
+    // A box that dropped a character gives "Incorrect security code" although the code is right: retype it once, key by key.
+    if (!CONFIRM_RE.test(await page.locator("body").innerText().catch(() => "")) && (await splitCode.count()) > 0 && /incorrect security code/i.test(await page.locator("body").innerText().catch(() => ""))) {
+      await typeSplitCode(page, splitCode, code, true);
+      await submitCode();
+    }
+  }
+  const codeField = page.locator("input[name='code'], #verification_code, input[autocomplete='one-time-code']").first();
+  if ((await codeField.count()) > 0 && request.verification) {
+    let code: string | null = null;
+    code = await request.verification.getCode(request.employer);
+    if (!code) {
+      await shoot();
+      return verificationMissed(request, "code", screenshotPath);
+    }
+    await codeField.fill(code);
+    await page.locator("button[type='submit'], input[type='submit']").first().click();
+    await page.waitForFunction((re) => new RegExp(re, "i").test(document.body?.innerText ?? ""), CONFIRM_RE.source, { timeout: 15_000 }).catch(() => undefined);
+  }
+  // Generic emailed code / confirmation link after submit (any ATS): Gmail reader polls ~5s for up to ~3 min.
+  if (request.verification && !confirmed(await page.locator("body").innerText().catch(() => ""))) {
+    const { snapshot, otpNode, waitsForLink } = await import("@/lib/apply/form-agent");
+    const snap = await snapshot(page).catch(() => null);
+    const otp = snap ? otpNode(snap) : null;
+    if (snap && otp) {
+      const code = await request.verification.getCode(request.employer);
+      if (!code) {
+        await shoot();
+        return { ...verificationMissed(request, "code", screenshotPath), agent: agentLog };
+      }
+      await page.locator(`[data-ak="${otp.id}"]`).first().fill(code).catch(() => undefined);
+      const go = snap.nodes.find((n) => (n.tag === "button" || n.role === "button" || n.type === "submit") && /verify|continue|submit|confirm|next/i.test(n.text ?? ""));
+      if (go) await page.locator(`[data-ak="${go.id}"]`).first().click({ timeout: 5_000 }).catch(() => undefined);
+      await page.waitForFunction((re) => new RegExp(re, "i").test(document.body?.innerText ?? ""), CONFIRM_RE.source, { timeout: 15_000 }).catch(() => undefined);
+    } else if (snap && waitsForLink(snap)) {
+      const link = await request.verification.getLink(request.employer);
+      if (!link) {
+        await shoot();
+        return { ...verificationMissed(request, "link", screenshotPath), agent: agentLog };
+      }
+      const tab = await page.context().newPage();
+      await tab.goto(link, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => undefined);
+      await tab.waitForTimeout(2_000).catch(() => undefined);
+      const tabText = await tab.locator("body").innerText().catch(() => "");
+      await tab.close().catch(() => undefined);
+      if (confirmed(tabText)) {
+        return { status: "applied", missing: [], proofNote: tabText.slice(0, 500), screenshotPath, answers: filled, proofImage: await confirmationShot(page), agent: agentLog };
+      }
+    }
+  }
+  const after = await page.locator("body").innerText();
+  await shoot();
+  if (confirmed(after)) {
+    return { status: "applied", missing: [], proofNote: after.slice(0, 500), screenshotPath, answers: filled, proofImage: await confirmationShot(page), agent: agentLog };
+  }
+  if (await hasVerificationChallenge(page)) {
+    return challengeResult(screenshotPath, `The site showed a captcha after Submit was clicked (${lastChallenge}). Applykar will not bypass it.`, filled);
+  }
+  const problems = await formErrors(page);
+  return {
+    status: "failed",
+    missing: [],
+    proofNote: after.slice(0, 500),
+    screenshotPath,
+    error: problems ? `The site did not accept the form: ${problems}` : "No confirmation appeared after submit.",
+    answers: filled,
+    agent: agentLog,
+  };
+}
+
+/** Types / picks every planned answer, then a second pass for anything a re-render cleared. Mutates plan on mismatches. */
+export async function fillPlanned(page: Page, plan: ApplyPlan, snap: () => Promise<void> = async () => undefined, mark: (m: string) => unknown = () => undefined): Promise<void> {
   // Country first: changing it re-renders (and clears) the state/province picker on many forms.
   const isCountry = (label: string) => /^\s*country\b(?!.*(citizen|code))/i.test(label);
   const ordered = [...plan.answers.filter((a) => isCountry(a.label)), ...plan.answers.filter((a) => !isCountry(a.label))];
@@ -805,8 +1054,10 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     plan.missing.push(...mismatched);
     plan.ready = false;
   }
-  await snap();
-  mark("filled");
+}
+
+/** The planned answers the page really shows (hidden or unfillable fields are not "filled"). */
+export async function shownAnswers(page: Page, plan: ApplyPlan): Promise<{ question: string; answer: string }[]> {
   // Count only what the page really shows: hidden or unfillable text fields are not "filled".
   const filled: { question: string; answer: string }[] = [];
   for (const answer of plan.answers) {
@@ -826,120 +1077,7 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     }
     filled.push({ question: answer.label, answer: answer.value });
   }
-  if (request.resumeFilePath && !resumeDone && (await page.locator("input[type='file']").count()) > 0) {
-    const up = await uploadResumeStep();
-    if (up) return up;
-    if (resumeDone) filled.push({ question: "Resume", answer: resumeDone });
-    // A required "list your certifications and upload a copy" file box: attach the resume that lists them.
-    if (resumeDone && /certifications?\b/i.test(request.resumeText)) {
-      const n = await uploadResumeForCertifications(page, request.resumeFilePath).catch(() => 0);
-      if (n) filled.push({ question: "Certifications (resume attached)", answer: resumeDone });
-    }
-  } else if (!resumeDone && !request.resumeFilePath && plan.resume && request.resumeText.trim()) {
-    const directory = path.join(os.tmpdir(), "applykar", "resumes");
-    await mkdir(directory, { recursive: true });
-    const filename = request.resumeFilename?.replace(/[^\w.-]+/g, "-") || "resume.txt";
-    const resumePath = path.join(directory, filename.endsWith(".txt") || filename.endsWith(".pdf") || filename.endsWith(".docx") ? filename : `${filename}.txt`);
-    if (resumePath.endsWith(".txt")) await writeFile(resumePath, request.resumeText);
-    const file = page.locator("input[type='file']").first();
-    if ((await file.count()) > 0 && resumePath.endsWith(".txt")) await file.setInputFiles(resumePath);
-  }
-  if (resumeDone && !filled.some((f) => f.question === "Resume")) filled.push({ question: "Resume", answer: resumeDone });
-  mark("resume");
-  // Never report ready while a required control (text, select, combobox, radio group, checkbox) is still empty.
-  const emptyRequired = await emptyRequiredFields(page).catch(() => [] as string[]);
-  const already = new Set(plan.missing.map((m) => m.toLowerCase().replace(/[\s*:]+$/g, "").trim()));
-  for (const label of emptyRequired) {
-    const key = label.toLowerCase().replace(/[\s*:]+$/g, "").trim();
-    if (already.has(key) || [...already].some((m) => m && (m.includes(key) || key.includes(m)))) continue;
-    already.add(key);
-    plan.missing.push(label);
-  }
-  if (emptyRequired.length && plan.ready) plan.ready = false;
-  // Final-page check: ready only on the last page of the flow (a Submit is visible and no Next/Continue).
-  const flow = await flowPosition(page, request.source);
-  if (flow.issue) {
-    plan.missing.push(flow.issue);
-    plan.ready = false;
-  }
-  if (!plan.ready || !request.submit) {
-    await shoot();
-    const note = !plan.ready
-      ? `Filled known answers. Did not submit. Unanswered: ${plan.missing.join("; ")}${plan.needsYou?.length ? `. Needs you: ${plan.needsYou.map((n) => `${n.question.slice(0, 80)} (${n.reason})`).join("; ")}` : ""}`
-      : `Form filled from saved answers. Submit is off.${plan.needsYou?.length ? ` Left for you: ${plan.needsYou.map((n) => `${n.question.slice(0, 80)} (${n.reason})`).join("; ")}` : ""}`;
-    return { status: plan.ready ? "ready" : "skipped", missing: plan.missing, proofNote: note, screenshotPath, answers: filled };
-  }
-  if (await hasVerificationChallenge(page)) {
-    await shoot();
-    return challengeResult(screenshotPath, `The form shows a captcha before submit (${lastChallenge}). Applykar will not bypass it.`, filled);
-  }
-  await dismissOverlays(page);
-  const submitBtn = await findSubmitButton(page);
-  if (!submitBtn) {
-    await shoot();
-    return { status: "failed", missing: [], proofNote: null, screenshotPath, error: "Could not find the form's submit button.", answers: filled };
-  }
-  await submitBtn.scrollIntoViewIfNeeded({ timeout: 3_000 }).catch(() => undefined);
-  if (process.env.APPLY_TRIAL === "1") {
-    // Test mode: prove the button is clickable without submitting.
-    const ok = await submitBtn.click({ trial: true, timeout: 5_000 }).then(() => true).catch((e: Error) => e.message.split("\n")[0]);
-    return { status: ok === true ? "ready" : "failed", missing: [], proofNote: `trial click: ${ok === true ? "clickable" : ok}`, screenshotPath, answers: filled };
-  }
-  await submitBtn.click({ timeout: 8_000 }).catch(async () => {
-    // A late cookie bar or sticky footer can cover the button: clear overlays and retry once.
-    await dismissOverlays(page);
-    await submitBtn.click({ timeout: 8_000 });
-  });
-  await waitForOutcome(page, submitBtn);
-  // Greenhouse emails an 8-character security code into split boxes (security-input-0..7).
-  const splitCode = page.locator("input[id^='security-input-']");
-  if ((await splitCode.count()) > 0 && request.verification) {
-    const code = await request.verification.getCode(request.employer);
-    if (!code) {
-      await shoot();
-      return verificationMissed(request, "code", screenshotPath);
-    }
-    const submitCode = async () => {
-      await page.locator("button[type='submit'], input[type='submit'], button:has-text('Submit application')").first().click();
-      await page.waitForFunction((re) => new RegExp(re, "i").test(document.body?.innerText ?? ""), CONFIRM_RE.source, { timeout: 15_000 }).catch(() => undefined);
-    };
-    await typeSplitCode(page, splitCode, code);
-    await submitCode();
-    // A box that dropped a character gives "Incorrect security code" although the code is right: retype it once, key by key.
-    if (!CONFIRM_RE.test(await page.locator("body").innerText().catch(() => "")) && (await splitCode.count()) > 0 && /incorrect security code/i.test(await page.locator("body").innerText().catch(() => ""))) {
-      await typeSplitCode(page, splitCode, code, true);
-      await submitCode();
-    }
-  }
-  const codeField = page.locator("input[name='code'], #verification_code").first();
-  if ((await codeField.count()) > 0 && request.verification) {
-    let code: string | null = null;
-    code = await request.verification.getCode(request.employer);
-    if (!code) {
-      await shoot();
-      return verificationMissed(request, "code", screenshotPath);
-    }
-    await codeField.fill(code);
-    await page.locator("button[type='submit'], input[type='submit']").first().click();
-    await page.waitForFunction((re) => new RegExp(re, "i").test(document.body?.innerText ?? ""), CONFIRM_RE.source, { timeout: 15_000 }).catch(() => undefined);
-  }
-  const after = await page.locator("body").innerText();
-  await shoot();
-  if (CONFIRM_RE.test(after)) {
-    return { status: "applied", missing: [], proofNote: after.slice(0, 500), screenshotPath, answers: filled };
-  }
-  if (await hasVerificationChallenge(page)) {
-    return challengeResult(screenshotPath, `The site showed a captcha after Submit was clicked (${lastChallenge}). Applykar will not bypass it.`, filled);
-  }
-  const problems = await formErrors(page);
-  return {
-    status: "failed",
-    missing: [],
-    proofNote: after.slice(0, 500),
-    screenshotPath,
-    error: problems ? `The site did not accept the form: ${problems}` : "No confirmation appeared after submit.",
-    answers: filled,
-  };
+  return filled;
 }
 
 /** Put an emailed security code into the split boxes and read it back; `slow` types key by key from the first box. */
@@ -982,10 +1120,10 @@ async function waitForOutcome(page: Page, submitBtn: ReturnType<Page["locator"]>
   }
 }
 
-const SUBMIT_TEXT = /^(submit( your)?( application)?|send( application)?|apply( now)?|complete application|finish)$/i;
+export const SUBMIT_TEXT = /^(submit( your)?( application)?|send( application)?|apply( now)?|complete application|finish)$/i;
 
 /** The visible submit control: a text-matched button first, else a visible type=submit. */
-async function findSubmitButton(page: Page) {
+export async function findSubmitButton(page: Page) {
   // JazzHR's submit is <a class="btn" id="resumator-submit-resume">Submit Application</a>.
   const buttons = page.locator("button:visible, input[type='submit']:visible, [role='button']:visible, a.btn:visible, a[id*='submit' i]:visible, a[class*='button' i]:visible");
   const count = Math.min(await buttons.count(), 80);
@@ -1003,14 +1141,14 @@ async function findSubmitButton(page: Page) {
 }
 
 /** Close cookie bars and similar overlays that sit on top of the submit button. */
-async function dismissOverlays(page: Page) {
+export async function dismissOverlays(page: Page) {
   const choice = page.locator("button:visible, a[role='button']:visible").filter({ hasText: /^(decline all|reject all|accept all|accept( cookies)?|got it|i agree|ok)$/i });
   const n = Math.min(await choice.count().catch(() => 0), 3);
   for (let i = 0; i < n; i += 1) await choice.first().click({ timeout: 1_500 }).catch(() => undefined);
 }
 
 /** Short text describing visible validation errors after a rejected submit. */
-async function formErrors(page: Page): Promise<string> {
+export async function formErrors(page: Page): Promise<string> {
   const text = await page
     .evaluate(() => {
       const out = new Set<string>();

@@ -68,7 +68,7 @@ function progress(tabId, stage, title, sub, extra) {
 }
 
 const PAGE_FILES = ["page-logic.js", "content.js", "workday-logic.js", "workday.js"];
-const FRAME_FILES = ["autofill.js", "submit.js", "finish.js"];
+const FRAME_FILES = ["autofill.js", "submit.js", "agent.js", "finish.js"];
 
 /** Pages that were open before the extension was installed or updated have no content scripts yet; add them. */
 async function ensureScripts(tabId) {
@@ -193,6 +193,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!s) return sendResponse({ error: "No application attached to this tab." });
       const result = await api("/api/extension/finish/" + s.appId + "/applied", { method: "POST", body: { how: message.how, auto: message.auto === true } });
       if (!result.error) chrome.tabs.sendMessage(tabId, { type: "finish-done" }, { frameId: 0 }).catch(() => undefined);
+      if (!result.error) { clearClick(tabId); captureProof(tabId, s.appId); }
       sendResponse(result);
       if (!result.error) queueOnApplied(s.appId);
     });
@@ -222,6 +223,33 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     });
     return true;
   }
+  if (message.type === "agent-map" && tabId != null) {
+    // Hands agent: pruned fields -> Applykar (Gemini + guards) -> allowed actions back to the page.
+    finishSession(tabId).then(async (s) => {
+      sendResponse(await api("/api/agent/map-fields", { method: "POST", body: { ...(message.body || {}), applicationId: s ? s.appId : undefined } }));
+    });
+    return true;
+  }
+  if (message.type === "otp-wait" && tabId != null) {
+    // Emailed code: ask Applykar (which reads his connected Gmail) every ~5s for up to ~3 minutes.
+    finishSession(tabId).then(async (s) => {
+      if (!s) return sendResponse({ error: "No application attached to this tab." });
+      keepAlive(true);
+      try {
+        const stop = Date.now() + 180000;
+        let last = null;
+        while (Date.now() < stop) {
+          last = await api("/api/extension/finish/" + s.appId + "/otp", { method: "POST", body: { since: message.since } });
+          if (last && last.code) return sendResponse({ code: last.code });
+          await new Promise((r) => setTimeout(r, 5000));
+        }
+        sendResponse({ code: null, reason: last && last.reason });
+      } finally { keepAlive(false); }
+    });
+    return true;
+  }
+  if (message.type === "needs-click" && tabId != null) { needsClick(tabId, message.title || ""); sendResponse({ ok: true }); return false; }
+  if (message.type === "clear-click" && tabId != null) { clearClick(tabId); sendResponse({ ok: true }); return false; }
   if (message.type === "queue-start") { queueStart().then(sendResponse); return true; }
   if (message.type === "queue-skip") { queueNext("skipped").then(() => sendResponse({ ok: true })); return true; }
   if (message.type === "queue-stop") { queueStop().then(() => sendResponse({ ok: true })); return true; }
@@ -333,4 +361,60 @@ function waitForLoad(tabId, ms) {
     const timer = setTimeout(() => finish(true), ms);
     chrome.tabs.onUpdated.addListener(listener);
   });
+}
+
+// ---- "Needs your click" badge + notification, and confirmation proof (0.6.0) ------------------------------------
+
+const waitingTabs = new Set();
+function updateBadge() {
+  const n = waitingTabs.size;
+  chrome.action.setBadgeBackgroundColor({ color: "#f5a524" }).catch(() => undefined);
+  chrome.action.setBadgeText({ text: n ? String(n) : "" }).catch(() => undefined);
+}
+
+async function needsClick(tabId, title) {
+  if (waitingTabs.has(tabId)) return;
+  waitingTabs.add(tabId);
+  updateBadge();
+  const n = waitingTabs.size;
+  try {
+    chrome.notifications.create("click:" + tabId, {
+      type: "basic",
+      iconUrl: "icon128.png",
+      title: n + " application" + (n > 1 ? "s need" : " needs") + " your click",
+      message: (title ? title + ": " : "") + "tick the captcha and Applykar submits it.",
+      priority: 2,
+    });
+  } catch (e) { /* notifications off */ }
+}
+
+function clearClick(tabId) {
+  if (!waitingTabs.delete(tabId)) return;
+  updateBadge();
+  chrome.notifications.clear("click:" + tabId).catch(() => undefined);
+}
+
+async function focusCaptcha(tabId) {
+  try {
+    const tab = await chrome.tabs.update(tabId, { active: true });
+    await chrome.windows.update(tab.windowId, { focused: true });
+    chrome.tabs.sendMessage(tabId, { type: "show-captcha" }).catch(() => undefined);
+  } catch (e) { clearClick(tabId); }
+}
+
+chrome.notifications.onClicked.addListener((id) => {
+  if (id.startsWith("click:")) focusCaptcha(Number(id.slice(6)));
+});
+chrome.action.onClicked.addListener(() => undefined);
+chrome.tabs.onRemoved.addListener((tabId) => clearClick(tabId));
+
+/** Screenshot of the confirmation screen (visible tab, JPEG) stored on the application row as proof. */
+async function captureProof(tabId, appId) {
+  try {
+    await new Promise((r) => setTimeout(r, 1200));
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab.active) return;
+    const image = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 60 });
+    if (image && image.length < 2100000) await api("/api/extension/finish/" + appId + "/proof", { method: "POST", body: { image } });
+  } catch (e) { /* proof is best effort */ }
 }

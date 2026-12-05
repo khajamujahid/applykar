@@ -1,19 +1,24 @@
 {
   "manifest_version": 3,
   "name": "Applykar",
-  "version": "0.5.0",
-  "description": "Tailor & Fill + Queue Mode: tailors your resume, fills the form, signs in to Workday and clicks Next, and submits when complete. You complete any captcha.",
+  "version": "0.6.0",
+  "description": "Tailor & Fill + Queue Mode + form agent: fills multi-step forms with Applykar's AI, types emailed codes, tells you when a captcha needs your click, submits when complete and saves a proof screenshot. You complete any captcha.",
   "action": {
     "default_title": "Applykar",
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
   },
   "permissions": [
     "storage",
-    "scripting"
+    "scripting",
+    "notifications"
   ],
   "host_permissions": [
-    "http://*/*",
-    "https://*/*"
+    "<all_urls>"
   ],
   "background": {
     "service_worker": "background.js"
@@ -40,6 +45,7 @@
       "js": [
         "autofill.js",
         "submit.js",
+        "agent.js",
         "finish.js"
       ],
       "run_at": "document_start"
@@ -69,5 +75,10 @@
       ],
       "run_at": "document_idle"
     }
-  ]
+  ],
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
 }

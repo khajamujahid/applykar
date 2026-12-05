@@ -43,7 +43,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * ~3 minutes, only mail newer than the request, only from that site's sender domain (or the employer's domain).
  * Without one it falls back to the stored inbox (webhook / IMAP). Codes are never logged.
  */
-export function mailWaiter(profileId: string, since: Date, attempts = Number(process.env.MAIL_WAIT_ATTEMPTS || 16), opts: { source?: string; until?: Date } = {}): VerificationLookup {
+export function mailWaiter(profileId: string, since: Date, attempts = Number(process.env.MAIL_WAIT_ATTEMPTS || 18), opts: { source?: string; until?: Date } = {}): VerificationLookup {
   const after = new Date(since.getTime() - 60_000);
   const ats = verifyAts(opts.source);
   async function poll<T>(lookup: () => Promise<T | null>): Promise<T | null> {
@@ -53,7 +53,8 @@ export function mailWaiter(profileId: string, since: Date, attempts = Number(pro
       await refreshInbox();
       const again = await lookup();
       if (again) return again;
-      await sleep(Number(process.env.MAIL_WAIT_MS || 15_000));
+      if (opts.until && Date.now() > opts.until.getTime()) break;
+      await sleep(Number(process.env.MAIL_WAIT_MS || 5_000));
     }
     return null;
   }
@@ -70,12 +71,18 @@ export function mailWaiter(profileId: string, since: Date, attempts = Number(pro
   let gmail: ReturnType<typeof gmailVerifier> | null = null;
   let gmailChecked = false;
   let usedFallback = false;
+  let viaSite = false;
   async function connected() {
     if (!gmailChecked) {
       gmailChecked = true;
       const { getGmailConnections, markSynced } = await import("@/lib/inbox/connections");
       const connections = await getGmailConnections().catch(() => []);
-      if (connections.length) {
+      // A runner without the Google OAuth client (GitHub worker without AUTH_GOOGLE_* secrets) can't refresh Gmail
+      // tokens itself: it asks the site (Vercel has the client) to sync, and reads codes from the stored inbox.
+      const siteSync = Boolean(process.env.APPLYKAR_URL && process.env.WORKER_SECRET);
+      if (connections.length && !(process.env.AUTH_GOOGLE_ID && process.env.AUTH_GOOGLE_SECRET) && siteSync) {
+        viaSite = true;
+      } else if (connections.length) {
         gmail = gmailVerifier({
           connections: connections.map((c) => ({ id: c.id, refreshToken: c.refreshToken })),
           ats,
@@ -93,15 +100,15 @@ export function mailWaiter(profileId: string, since: Date, attempts = Number(pro
       const g = await connected();
       if (g) return g.getCode(mailEmployer(employer));
       usedFallback = true;
-      return (await poll(() => lookup(() => getLatestCode(profileId, employer, after))))?.code ?? null;
+      return (await poll(() => lookup(async () => (await getLatestCode(profileId, mailEmployer(employer), after)) ?? (await getLatestCode(profileId, employer, after)))))?.code ?? null;
     },
     getLink: async (employer: string) => {
       if (files) return files.getLink(employer);
       const g = await connected();
       if (g) return g.getLink(mailEmployer(employer));
       usedFallback = true;
-      return (await poll(() => lookup(() => getVerifyLink(profileId, employer, after))))?.url ?? null;
+      return (await poll(() => lookup(async () => (await getVerifyLink(profileId, mailEmployer(employer), after)) ?? (await getVerifyLink(profileId, employer, after)))))?.url ?? null;
     },
-    missText: (kind) => verificationMissText(kind, ats, gmail ? (gmail as ReturnType<typeof gmailVerifier>).missReason() : usedFallback ? "no_inbox" : "timeout", Math.round(Number(process.env.VERIFY_WAIT_MS || 180_000) / 60_000)),
+    missText: (kind) => verificationMissText(kind, ats, gmail ? (gmail as ReturnType<typeof gmailVerifier>).missReason() : viaSite ? "timeout" : usedFallback ? "no_inbox" : "timeout", Math.round(Number(process.env.VERIFY_WAIT_MS || 180_000) / 60_000)),
   };
 }
