@@ -230,6 +230,12 @@ export function pickYearsBand(years: number, options: string[]): string | null {
   return best?.o ?? null;
 }
 
+/** Discipline dropdown fallback: Data Science -> Computer Science -> Information / Engineering / Mathematics / Statistics -> Other. */
+export function disciplineFallback(options: string[]): string | null {
+  const find = (re: RegExp) => options.find((o) => re.test(o.trim()));
+  return find(/data science/i) ?? find(/computer science/i) ?? find(/information|engineering|mathematic|statistic/i) ?? find(/^other\b/i) ?? null;
+}
+
 export function autoAnswer(label: string, options: string[], ctx: AutoContext, kind: "text" | "choice" = "text"): string | null {
   const q = normalizeSkills(label.trim());
   if (!q || SENSITIVE_RE.test(q)) return null;
@@ -257,9 +263,11 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
       const major = (edu.major || "").trim();
       if (major) {
         if (!options.length) return major;
-        return options.find((o) => o.toLowerCase().includes(major.toLowerCase())) ?? matchOption(major, options) ?? options.find((o) => /computer science/i.test(o)) ?? null;
+        return options.find((o) => o.toLowerCase().includes(major.toLowerCase())) ?? matchOption(major, options) ?? disciplineFallback(options);
       }
     }
+    // A Discipline dropdown (LeoLabs) with no usable major on the resume: the closest field he can honestly claim.
+    if (!edu?.major?.trim() && options.length && /^(discipline|field of study|major)\*?$/i.test(q.replace(/\*/g, "").trim())) return disciplineFallback(options);
     const when = /^(start|end) date (month|year)\*?$/i.exec(q.replace(/\*/g, "").trim());
     if (edu && when) {
       const raw = when[1]!.toLowerCase() === "start" ? edu.startDate : edu.endDate;
@@ -328,8 +336,9 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
   if (/\breferr?(ed|al)?\b.*\byou\b|\bwho referred\b|referred by|employee referral/i.test(q)) return options.length ? pick("No") : yesNoStart(q) ? "No" : /name|who/i.test(q) ? "N/A" : null;
   // "Have you completed the following level of education: Bachelors?": Yes when the resume shows that level or higher.
   {
-    const lvl = /(?:completed|have|hold|earned|obtained)\b.{0,40}\b(?:level of education|degree)\b[^a-z]{0,5}(?:in |of |:)?\s*(high school|associate|bachelor|master|doctor|ph\.?d)/i.exec(q) ?? /\b(high school|associate|bachelor|master|doctor|ph\.?d)('?s)?( degree)?\b.{0,30}\b(completed|or (higher|above|equivalent))/i.exec(q);
-    if (lvl && yesNoStart(q)) {
+    const lvl = /(?:completed|have|hold|earned|obtained)\b.{0,40}\b(?:level of education|degree)\b[^a-z]{0,5}(?:in |of |:)?\s*(high school|associate|bachelor|master|doctor|ph\.?d)/i.exec(q) ?? /\b(high school|associate|bachelor|master|doctor|ph\.?d)('?s)?( degree)?\b.{0,30}\b(completed|or (higher|above|equivalent))/i.exec(q) ?? /\bcompleted\s+(?:a |an |the )?(high school|associate|bachelor|master|doctor|ph\.?d)/i.exec(q);
+    // No leading verb needed: "Completed Bachelors", "Completed Bachelor's", "Bachelor's degree completed".
+    if (lvl && (yesNoStart(q) || /^completed\b|\bcompleted[\s?*:.]*$/i.test(q.trim()))) {
       const rank = (t: string) => (/doctor|ph\.?d/i.test(t) ? 4 : /master|m\.?s\b|mba/i.test(t) ? 3 : /bachelor|b\.?s\b|b\.?tech|b\.?e\b/i.test(t) ? 2 : /associate/i.test(t) ? 1 : /high school/i.test(t) ? 0 : -1);
       const have = Math.max(-1, ...(ctx.resume?.education ?? []).map((e) => rank(e.degree || "")));
       if (have >= 0) return pick(have >= rank(lvl[1]!) ? "Yes" : "No");

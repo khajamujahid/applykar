@@ -54,6 +54,12 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   if (!q) return null;
   const opts = options.map((o) => o.trim()).filter(Boolean);
 
+  // "Applicant Initials:" (Appfolio, Ashby): the first letter of each name token. Not a full signature attestation.
+  if (/\b(applicant\s+)?initials\b/i.test(q) && q.length <= 60 && !/signature|attest|certif|acknowledg|declare|i agree|under penalty/i.test(q) && !opts.length) {
+    const full = (saved("legal_name") ?? saved("full_name") ?? "").trim();
+    const initials = full.split(/\s+/).filter((t) => /^[A-Za-z]/.test(t)).map((t) => t[0]!.toUpperCase()).join("");
+    if (initials.length >= 2) return { value: initials };
+  }
   // Legal statements and identity details only he can give (Needs you, with the reason shown).
   // Approved plain agreements: answered with "I agree" / Yes (still Needs you when the form has no clear agree option).
   const agreeOr = (reason: string): RuleResult => agreeAnswer(q, opts, saved) ?? { leave: true, reason };
@@ -134,7 +140,21 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
     return { value: opts.find((o) => /eastern|\b(et|est|edt)\b|new york|utc-?5|gmt-?5/i.test(o)) ?? "Eastern Time (ET)" };
   }
   if (/^(what|which) state\b[^?]{0,40}\b(reside|live|located|based)\b|state (of|you) (residence|reside|live in)|^state of residence/i.test(q) && !/\bnot\b/i.test(q)) {
-    return { value: opts.find((o) => /^connecticut$|^ct$/i.test(o.trim())) ?? "Connecticut" };
+    const ct = opts.find((o) => /^connecticut$|^ct$/i.test(o.trim()));
+    if (ct || !opts.length) return { value: ct ?? "Connecticut" };
+    // A short state list without Connecticut (Breezy "DC / VA / TX / … / Other"): he lives in none of them -> Other.
+    const other = opts.find((o) => /^other\b/i.test(o.trim()));
+    if (other) return { value: other };
+  }
+  // "Which location are you applying for?" with a list of office cities and no Connecticut: he is open to relocate,
+  // so take the closest listed state (nearest to Connecticut first) rather than leave a required dropdown empty.
+  if (opts.length && /(which|what) (job |office |work )?location\b.{0,30}\b(applying|interested|apply)/i.test(q) && !/relocat|remote/i.test(q)) {
+    const ct = opts.find((o) => /connecticut|\bct\b|new haven|hartford/i.test(o));
+    if (ct) return { value: ct };
+    const near = ["NY", "NJ", "MA", "PA", "MD", "DC", "VA", "NC"];
+    const ranked = opts.map((o) => ({ o, i: near.findIndex((st) => new RegExp(`\\b${st}\\b`).test(o)) })).filter((x) => x.i >= 0).sort((a, b) => a.i - b.i);
+    const best = ranked[0]?.o ?? opts.find((o) => US_MARK.test(o) || /,\s*[A-Z]{2}\b/.test(o));
+    if (best) return { value: best };
   }
   // Sanctioned-country residency / citizenship screens (Cuba, Iran, North Korea, Syria, Crimea): he is neither.
   if (/\b(citizen|resident|national)\b[^?]{0,60}\b(cuba|iran|north korea|syria|crimea)\b/i.test(q)) {

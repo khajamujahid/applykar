@@ -13,7 +13,7 @@ import { jobs } from "@/lib/db/schema";
 import type { JobType, ScoredJob } from "@/lib/domain";
 import { applyTarget } from "@/lib/apply/hosts";
 import { searchJobs } from "@/lib/services/jobs";
-import { getProfile } from "@/lib/services/profiles";
+import { getAnswers, getProfile } from "@/lib/services/profiles";
 import { getSettings, queueApply } from "@/lib/apply/pipeline";
 
 /** Roles in his lane (software / data / AI engineering). Titles outside it are never auto-applied. */
@@ -21,6 +21,17 @@ const LANE = /\b(software|developer|engineer|engineering|full[- ]?stack|back[- ]
 const OUT_OF_LANE = /\b(sales|account (executive|manager)|marketing|controller|accountant|recruit(er|ing)|nurse|mechanical|electrical|civil|hardware|manufacturing|field service|technician|financial|finance|legal|counsel|hr\b|customer success|support specialist|product designer|copywriter)\b/i;
 export function inLane(title: string): boolean {
   return LANE.test(title) && !OUT_OF_LANE.test(title);
+}
+
+/** Postings that explicitly require a clearance: TS/SCI, Top Secret, Secret clearance, DoD clearance, active clearance, ITAR. */
+const CLEARANCE_RE = /\bts\s*\/\s*sci\b|\btop[- ]secret\b|\bsecret (security )?clearance\b|\b(dod|department of defense)\b[^.\n]{0,30}\bclearance\b|\b(active|current|valid|existing)\b[^.\n]{0,25}\b(security )?clearance\b|\bclearance (is )?required\b|\b(must|should) (have|hold|possess|obtain)\b[^.\n]{0,30}\bclearance\b|\bitar\b/i;
+export function requiresClearance(text: string): boolean {
+  return CLEARANCE_RE.test(text);
+}
+
+/** True when the saved clearance answer is No / None and the resume mentions no clearance (never guessed, never filled). */
+export function lacksClearance(savedAnswer: string | null | undefined, resumeText: string): boolean {
+  return /^\s*(no|none)\b/i.test(savedAnswer ?? "") && !/\bclearance\b|\bts\s*\/\s*sci\b|\btop secret\b/i.test(resumeText);
 }
 
 /** Per-ATS and per-company outcomes of past attempts, used to put captcha-light sites first (never to solve captchas). */
@@ -57,8 +68,8 @@ export function allowedJobTypes(prefersC2c: boolean): JobType[] {
 
 /** Pure filter over ranked jobs (unit-tested): no existing application, allowed type, guards, score floor. */
 export function pickJobs(
-  ranked: (Pick<ScoredJob, "id" | "score" | "jobType" | "w2Only" | "usScope" | "applicationStatus"> & { title?: string })[],
-  opts: { types: JobType[]; skipW2Only: boolean; usaOnly: boolean; minScore: number; limit: number; supported: (id: string) => boolean },
+  ranked: (Pick<ScoredJob, "id" | "score" | "jobType" | "w2Only" | "usScope" | "applicationStatus"> & { title?: string; clearanceRequired?: boolean })[],
+  opts: { types: JobType[]; skipClearance?: boolean; skipW2Only: boolean; usaOnly: boolean; minScore: number; limit: number; supported: (id: string) => boolean },
 ): string[] {
   const out: string[] = [];
   for (const j of ranked) {
@@ -66,6 +77,7 @@ export function pickJobs(
     if (j.applicationStatus) continue;
     if (!opts.types.includes(j.jobType)) continue;
     if (opts.skipW2Only && j.w2Only) continue;
+    if (opts.skipClearance && j.clearanceRequired) continue;
     if (opts.usaOnly && j.usScope === "non_us") continue;
     if (j.score < opts.minScore) continue;
     if (j.title !== undefined && !inLane(j.title)) continue;
@@ -122,7 +134,7 @@ export async function autoQueue(options: { dry?: boolean; force?: boolean; limit
   // so fall back to Newest, which scores the same way without the cache; the lane check below keeps titles relevant.
   const result = await searchJobs(profileId, { ...filters, tab: "recommended" }).catch(() => searchJobs(profileId, { ...filters, tab: "newest" }));
   const ids = result.jobs.map((j) => j.id);
-  const rows = ids.length ? await getDb().select({ id: jobs.id, source: jobs.source, externalId: jobs.externalId, applyUrl: jobs.applyUrl, w2Only: jobs.w2Only, usScope: jobs.usScope }).from(jobs).where(inArray(jobs.id, ids)) : [];
+  const rows = ids.length ? await getDb().select({ id: jobs.id, source: jobs.source, externalId: jobs.externalId, applyUrl: jobs.applyUrl, w2Only: jobs.w2Only, usScope: jobs.usScope, description: jobs.descriptionText }).from(jobs).where(inArray(jobs.id, ids)) : [];
   const supported = new Set(rows.filter((r) => applyTarget(r)).map((r) => r.id));
   const meta = new Map(rows.map((r) => [r.id, r]));
   // Captcha-light sites first: rank by the score adjusted with what past runs learned about each ATS and company.
@@ -131,8 +143,9 @@ export async function autoQueue(options: { dry?: boolean; force?: boolean; limit
     const r = meta.get(j.id);
     return adjustedScore(j.score, r ? (applyTarget(r)?.source ?? null) : null, j.companyName, stats);
   };
-  const ranked = [...result.jobs].sort((x, y) => rank(y) - rank(x)).map((j) => ({ ...j, w2Only: Boolean(meta.get(j.id)?.w2Only), usScope: (meta.get(j.id)?.usScope ?? "unknown") as ScoredJob["usScope"] }));
-  const picks = pickJobs(ranked, { types, skipW2Only: profile.skipW2Only, usaOnly: profile.usaOnly, minScore: AUTO_MIN_SCORE, limit: room, supported: (id) => supported.has(id) });
+  const skipClearance = lacksClearance((await getAnswers(profileId).catch(() => []) as { key: string; answer: string }[]).find((a) => a.key === "security_clearance")?.answer, profile.resumeText ?? "");
+  const ranked = [...result.jobs].sort((x, y) => rank(y) - rank(x)).map((j) => ({ ...j, w2Only: Boolean(meta.get(j.id)?.w2Only), clearanceRequired: requiresClearance(`${j.title} ${meta.get(j.id)?.description ?? ""}`), usScope: (meta.get(j.id)?.usScope ?? "unknown") as ScoredJob["usScope"] }));
+  const picks = pickJobs(ranked, { types, skipClearance, skipW2Only: profile.skipW2Only, usaOnly: profile.usaOnly, minScore: AUTO_MIN_SCORE, limit: room, supported: (id) => supported.has(id) });
   const byId = new Map(result.jobs.map((j) => [j.id, j]));
   if (!options.dry) for (const id of picks) await queueApply(profileId, id);
   return { on: true, picked: picks.map((id) => { const j = byId.get(id)!; return { id, title: j.title, companyName: j.companyName, score: j.score, jobType: j.jobType }; }) };

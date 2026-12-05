@@ -159,7 +159,10 @@ export function matchAnswerKey(label: string, answers: AnswerRecord[] = []): str
   const custom = answers.filter((a) => !CATALOG_KEYS.has(a.key));
   const norm = (s: string) => cleanQuestion(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   const exact = custom.find((a) => norm(a.question) === norm(text) || a.key === customAnswerKey(text));
-  const entry = MATCH_ORDER.find((e) => e.match.test(text));
+  // "Are you legally authorized to work in the U.S. without (current or future) visa sponsorship?" asks about
+  // authorization (Yes for a Green Card holder), not "do you need sponsorship" (No).
+  const authWithoutSponsor = /\b(authori[sz]ed|eligible|permitted|legally able|right)\b.{0,60}\b(without|with no|no need for|not (require|need)|free (of|from))\b.{0,40}sponsor/i.test(text) && !/^(do|will|would|does|did) (you|the candidate)\b.{0,40}\b(require|need)\b/i.test(text);
+  const entry = authWithoutSponsor ? MATCH_ORDER.find((e) => e.key === "work_authorization") : MATCH_ORDER.find((e) => e.match.test(text));
   // A blank custom question saved before the catalog covered it must not hide the catalog answer.
   if (exact && (exact.answer.trim() || !entry)) return exact.key;
   if (entry) return entry.key;
@@ -201,6 +204,9 @@ export function matchOption(value: string, options: string[]): string | null {
     const word = yesNo[1].toLowerCase();
     const choice = opts.find((o) => low(o) === word) ?? opts.find((o) => new RegExp(`^${word}\\b`, "i").test(o.trim()));
     if (choice) return choice;
+    // Single-letter Y / N options (Breezy "Y"/"N" dropdowns).
+    const letter = opts.find((o) => low(o) === word[0]);
+    if (letter && opts.some((o) => low(o) === "y") && opts.some((o) => low(o) === "n")) return letter;
     // Sentence options ("I am authorized to work in the U.S. for any employer" / "I require sponsorship"): "Yes" is the one affirmative statement.
     if (word === "yes") {
       const positives = opts.filter((o) => /^i (am|do|have|can|will)\b(?! not)(?!n'?t)/i.test(o.trim()) && !/\b(not|never|no longer|require|need)\b/i.test(o));

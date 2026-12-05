@@ -1,6 +1,7 @@
 /**
  * Vercel AI Gateway (OpenAI-compatible Chat Completions). Auth: AI_GATEWAY_API_KEY (worker / CI) or the deployment's
- * VERCEL_OIDC_TOKEN. Returns a typed error instead of throwing so callers can fall back to rule-based behaviour.
+ * VERCEL_OIDC_TOKEN. A $0 fallback goes straight to Google's OpenAI-compatible Gemini endpoint (GEMINI_API_KEY, free tier)
+ * when the key is set and the gateway is missing, billing-blocked or failing. Returns a typed error instead of throwing so callers can fall back to rule-based behaviour.
  */
 export type ChatMessage =
   | { role: "system" | "user"; content: string }
@@ -23,20 +24,30 @@ export function gatewayToken(): string | null {
   return process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN || null;
 }
 
+export const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+
+export function geminiModel(): string {
+  return process.env.GEMINI_MODEL || "gemini-2.5-flash";
+}
+
+export function geminiToken(): string | null {
+  return process.env.GEMINI_API_KEY || null;
+}
+
 // After a billing / verification refusal, skip the gateway for a while so every chat message doesn't pay a failed round trip.
 let blocked: { until: number; error: string } | null = null;
 const BLOCK_MS = 30 * 60_000;
 
-export async function chat(messages: ChatMessage[], options: { tools?: ToolSpec[]; json?: boolean; timeoutMs?: number } = {}): Promise<ChatResult> {
-  const token = gatewayToken();
-  if (!token) return { ok: false, code: "not_configured", error: "AI Gateway is not configured (AI_GATEWAY_API_KEY)." };
-  if (blocked && blocked.until > Date.now()) return { ok: false, code: "billing", error: blocked.error };
+type ChatOptions = { tools?: ToolSpec[]; json?: boolean; timeoutMs?: number };
+
+/** One OpenAI-compatible Chat Completions call. `label` names the provider in error messages. */
+async function callProvider(url: string, token: string, model: string, label: string, messages: ChatMessage[], options: ChatOptions): Promise<ChatResult & { status?: number }> {
   try {
-    const response = await fetch(`${GATEWAY_URL}/chat/completions`, {
+    const response = await fetch(url, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        model: gatewayModel(),
+        model,
         messages,
         temperature: 0.2,
         ...(options.tools?.length ? { tools: options.tools, tool_choice: "auto" } : {}),
@@ -50,14 +61,30 @@ export async function chat(messages: ChatMessage[], options: { tools?: ToolSpec[
       model?: string;
     };
     if (!response.ok) {
-      const message = body.error?.message ?? `AI Gateway returned ${response.status}`;
+      const message = body.error?.message ?? `${label} returned ${response.status}`;
       const billing = body.error?.type === "customer_verification_required" || /credit card|credits|budget/i.test(message);
-      if (billing || response.status === 401 || response.status === 403) blocked = { until: Date.now() + BLOCK_MS, error: message };
-      return { ok: false, code: billing ? "billing" : "http", error: message };
+      return { ok: false, code: billing ? "billing" : "http", error: message, status: response.status };
     }
     const msg = body.choices?.[0]?.message;
-    return { ok: true, content: msg?.content ?? "", toolCalls: msg?.tool_calls ?? [], model: body.model ?? gatewayModel() };
+    return { ok: true, content: msg?.content ?? "", toolCalls: msg?.tool_calls ?? [], model: body.model ?? model };
   } catch (error) {
-    return { ok: false, code: "network", error: error instanceof Error ? error.message : "AI Gateway request failed" };
+    return { ok: false, code: "network", error: error instanceof Error ? error.message : `${label} request failed` };
   }
+}
+
+export async function chat(messages: ChatMessage[], options: ChatOptions = {}): Promise<ChatResult> {
+  const token = gatewayToken();
+  const gemini = geminiToken();
+  let primary: ChatResult;
+  if (!token) primary = { ok: false, code: "not_configured", error: "AI Gateway is not configured (AI_GATEWAY_API_KEY)." };
+  else if (blocked && blocked.until > Date.now()) primary = { ok: false, code: "billing", error: blocked.error };
+  else {
+    const result = await callProvider(`${GATEWAY_URL}/chat/completions`, token, gatewayModel(), "AI Gateway", messages, options);
+    if (!result.ok && (result.code === "billing" || result.status === 401 || result.status === 403)) blocked = { until: Date.now() + BLOCK_MS, error: result.error };
+    primary = result;
+  }
+  if (primary.ok || !gemini) return primary;
+  // $0 fallback: Gemini's own OpenAI-compatible endpoint, same payload.
+  const fallback = await callProvider(GEMINI_URL, gemini, geminiModel(), "Gemini API", messages, options);
+  return fallback.ok ? fallback : { ok: false, code: fallback.code, error: `${fallback.error} (after ${primary.code}: ${primary.error})`.slice(0, 400) };
 }

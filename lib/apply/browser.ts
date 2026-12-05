@@ -8,7 +8,7 @@ import type { AnswerRecord } from "@/lib/domain";
 import { DECLINE_RE, matchOption } from "@/lib/profile/answer-catalog";
 import { planForm, type Applicant, type ApplyPlan, type AutoAnswerer, type FormQuestion } from "@/lib/apply/plan";
 import { fillMissingWithLlm, type LlmAnswerer, type LlmDraft } from "@/lib/profile/llm-answer";
-import { uploadResume } from "@/lib/apply/resume-upload";
+import { uploadResume, uploadResumeForCertifications } from "@/lib/apply/resume-upload";
 import { isNonEnglishForm, NON_ENGLISH_MISSING } from "@/lib/profile/auto-answer";
 import { assertApplyHost, type ApplySource } from "@/lib/apply/hosts";
 import { blockedResult, challengeResult, isTypedHumanCheck } from "@/lib/apply/challenge";
@@ -702,6 +702,7 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   const ordered = [...plan.answers.filter((a) => isCountry(a.label)), ...plan.answers.filter((a) => !isCountry(a.label))];
   for (const answer of ordered) {
     mark(`answer ${answer.kind} ${answer.label.slice(0, 30)}`);
+    if (process.env.APPLY_DEBUG && answer.kind === "choice") console.log(`  choice ${answer.label.slice(0, 40)} -> ${JSON.stringify(answer.value.slice(0, 60))} id=${answer.id}`);
     if (answer.kind === "choice" && answer.id.startsWith('[data-applykar-q="y')) {
       // Yes/No button group (Ashby): click the matching button and check it reports pressed.
       const buttons = page.locator(`${answer.id} > button[aria-pressed]`);
@@ -759,6 +760,12 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
           const ok = await input.check({ force: true, timeout: 5_000 }).then(() => true).catch(() => false);
           // Custom-styled boxes (Ashby) sometimes reject a direct check; click the visible label instead.
           if (!ok) await input.evaluate((node: Element) => (node.closest("label") as HTMLElement | null)?.click()).catch(() => undefined);
+          // Recruitee: the native box is hidden and labelled by a sibling div (aria-labelledby); only that div toggles it.
+          if (!(await input.isChecked({ timeout: 1_000 }).catch(() => true))) {
+            const labelledBy = await input.getAttribute("aria-labelledby", { timeout: 1_000 }).catch(() => null);
+            const target = labelledBy ? page.locator(`[id="${labelledBy.split(/\s+/)[0]!.replace(/"/g, "")}"]`).first() : null;
+            if (target && (await target.count().catch(() => 0))) await target.click({ position: { x: 8, y: 8 }, timeout: 3_000 }).catch(() => target.click({ force: true, timeout: 2_000 }).catch(() => undefined));
+          }
           break;
         }
       }
@@ -823,6 +830,11 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     const up = await uploadResumeStep();
     if (up) return up;
     if (resumeDone) filled.push({ question: "Resume", answer: resumeDone });
+    // A required "list your certifications and upload a copy" file box: attach the resume that lists them.
+    if (resumeDone && /certifications?\b/i.test(request.resumeText)) {
+      const n = await uploadResumeForCertifications(page, request.resumeFilePath).catch(() => 0);
+      if (n) filled.push({ question: "Certifications (resume attached)", answer: resumeDone });
+    }
   } else if (!resumeDone && !request.resumeFilePath && plan.resume && request.resumeText.trim()) {
     const directory = path.join(os.tmpdir(), "applykar", "resumes");
     await mkdir(directory, { recursive: true });

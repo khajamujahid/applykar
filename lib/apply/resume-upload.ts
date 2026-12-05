@@ -161,3 +161,32 @@ export async function uploadResume(page: Page, filePath: string, options: { debu
     page.off("request", onRequest);
   }
 }
+
+/** The question heading above a file input (nearest question block's first heading / label text). */
+export const CERT_QUESTION_RE = /certif|licen[cs]e/i;
+
+/**
+ * "If you hold any certifications, please list them and upload a copy" (Breezy): a required file question. We hold no
+ * certificate files, but the resume lists them, so the resume itself is attached; never any other document.
+ * Returns the number of such inputs filled.
+ */
+export async function uploadResumeForCertifications(page: Page, filePath: string): Promise<number> {
+  const buf = await readFile(filePath);
+  const name = cleanResumeName(path.basename(filePath));
+  if (checkResumeFile(buf, name)) return 0;
+  const count = await page.locator("input[type='file']").count().catch(() => 0);
+  let done = 0;
+  for (let n = 0; n < count; n += 1) {
+    const file = page.locator("input[type='file']").nth(n);
+    const info = await file
+      .evaluate((i: HTMLInputElement) => {
+        const block = i.closest("li, fieldset, .form-group, [class*='question']") ?? i.parentElement;
+        const head = block?.querySelector("h3, h4, legend, label");
+        return { heading: ((head as HTMLElement | null)?.innerText ?? "").replace(/\s+/g, " ").trim(), required: i.required || /\*/.test((head as HTMLElement | null)?.innerText ?? ""), has: (i.files?.length ?? 0) > 0 };
+      })
+      .catch(() => null);
+    if (!info || info.has || !info.required || !CERT_QUESTION_RE.test(info.heading) || RESUME_RE.test(info.heading)) continue;
+    if (await file.setInputFiles({ name, mimeType: mimeFor(name), buffer: buf }).then(() => true).catch(() => false)) done += 1;
+  }
+  return done;
+}
