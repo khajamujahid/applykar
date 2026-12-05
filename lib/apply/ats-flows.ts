@@ -5,7 +5,8 @@ import type { Locator, Page } from "playwright";
 import { planForm, savedValue, type FormQuestion } from "@/lib/apply/plan";
 import { ruleAnswer } from "@/lib/profile/rules";
 import { matchOption } from "@/lib/profile/answer-catalog";
-import { hasVerificationChallenge, lastChallenge, verificationMissed, type ApplyRequest, type ApplyResult } from "@/lib/apply/browser";
+import { hasVerificationChallenge, lastChallenge, nonEnglishResult, planWithLlm, verificationMissed, type ApplyRequest, type ApplyResult } from "@/lib/apply/browser";
+import { isNonEnglishForm } from "@/lib/profile/auto-answer";
 import { blockedResult, challengeResult } from "@/lib/apply/challenge";
 import { parseResumeText } from "@/lib/resume/parse-text";
 
@@ -1045,7 +1046,8 @@ export async function applyIcims(page: Page, request: ApplyRequest): Promise<App
           .filter(Boolean),
       )
       .catch(() => [])) as unknown as FormQuestion[];
-    const plan = planForm(questions as FormQuestion[], request.answers, request.applicant, request.autoAnswer);
+    if (isNonEnglishForm((questions as FormQuestion[]).filter((q) => q.kind !== "file").map((q) => q.label))) return nonEnglishResult();
+    const plan = await planWithLlm(questions as FormQuestion[], request);
     for (const answer of plan.answers) {
       const control = frame.locator(answer.id).first();
       const tag = await control.evaluate((node: Element) => node.tagName.toLowerCase()).catch(() => "");

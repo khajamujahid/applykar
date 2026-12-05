@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 import type { Frame, Page } from "playwright";
 import type { AnswerRecord } from "@/lib/domain";
 import { DECLINE_RE, matchOption } from "@/lib/profile/answer-catalog";
-import { planForm, type Applicant, type AutoAnswerer, type FormQuestion } from "@/lib/apply/plan";
+import { planForm, type Applicant, type ApplyPlan, type AutoAnswerer, type FormQuestion } from "@/lib/apply/plan";
+import { fillMissingWithLlm, type LlmAnswerer, type LlmDraft } from "@/lib/profile/llm-answer";
+import { isNonEnglishForm, NON_ENGLISH_MISSING } from "@/lib/profile/auto-answer";
 import { assertApplyHost, type ApplySource } from "@/lib/apply/hosts";
 import { blockedResult, challengeResult, isTypedHumanCheck } from "@/lib/apply/challenge";
 import { unglueChoiceLabel } from "@/lib/apply/labels";
@@ -44,7 +46,26 @@ export type ApplyRequest = {
   verification?: VerificationLookup;
   /** Resume-based answers for new questions (see lib/profile/auto-answer). */
   autoAnswer?: AutoAnswerer;
+  /** One batched LLM call per form for required questions still unanswered (lib/profile/llm-answer). */
+  llmAnswer?: LlmAnswerer;
+  /** Called with the LLM answers that were accepted into the form (saved as "auto_llm"). */
+  onLlmAccepted?: (answers: LlmDraft[]) => void;
 };
+
+/** Non-English forms are skipped (he applies in English only); planned answers stay unasked. */
+export function nonEnglishResult(): ApplyResult {
+  return { status: "skipped", missing: [NON_ENGLISH_MISSING], proofNote: "Skipped: the application form is not in English (Dutch/German/French/Spanish labels). Open the original job link if you want to apply.", screenshotPath: null };
+}
+
+/** planForm + the LLM fallback for what is still missing. */
+export async function planWithLlm(questions: FormQuestion[], request: ApplyRequest): Promise<ApplyPlan> {
+  const plan = planForm(questions, request.answers, request.applicant, request.autoAnswer);
+  if (!plan.ready && request.llmAnswer) {
+    const accepted = await fillMissingWithLlm(plan, questions, request.llmAnswer).catch(() => [] as LlmDraft[]);
+    if (accepted.length) request.onLlmAccepted?.(accepted);
+  }
+  return plan;
+}
 
 export type ApplyResult = {
   status: "applied" | "skipped" | "failed" | "ready" | "blocked";
@@ -597,7 +618,8 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     if (blocked) return blockedResult(null, "The career site blocked the application form (CloudFront or WAF). Status: blocked. Open the original job link to apply.");
     return { status: "failed", missing: [], proofNote: null, screenshotPath: null, error: closed ? "This job posting is closed or was removed by the employer." : "No application form was found." };
   }
-  const plan = planForm(questions, request.answers, request.applicant, request.autoAnswer);
+  if (isNonEnglishForm(questions.filter((q) => q.kind !== "file").map((q) => q.label))) return nonEnglishResult();
+  const plan = await planWithLlm(questions, request);
   const shotDir = path.join(os.tmpdir(), "applykar", "proofs");
   await mkdir(shotDir, { recursive: true });
   const shotFile = path.join(shotDir, `${Date.now()}-${request.source}.png`);

@@ -20,7 +20,8 @@ import { applyContextOptions, stealthPage } from "@/lib/apply/session";
 import { mailWaiter } from "@/lib/apply/mail-wait";
 import { OWNER_NAME } from "@/lib/profile/defaults";
 import { getAnswers, getProfile, rememberQuestions, saveAutoAnswers } from "@/lib/services/profiles";
-import { autoAnswer, totalYears, type AutoContext } from "@/lib/profile/auto-answer";
+import { autoAnswer, NON_ENGLISH_MISSING, totalYears, type AutoContext } from "@/lib/profile/auto-answer";
+import { draftAnswersWithLlm, LLM_SOURCE } from "@/lib/profile/llm-answer";
 import { parseResumeText, validateTailored } from "@/lib/resume/parse-text";
 import { tailorResume } from "@/lib/resume/tailor";
 import { resumePdf } from "@/lib/resume/pdf";
@@ -110,15 +111,37 @@ export async function failStuckApplications(): Promise<void> {
   await getDb().execute(sql`
     UPDATE applications
     SET status = 'failed', updated_at = now(),
+        proof_note = coalesce(nullif(proof_note, ''), 'Timed out while filling the form (the run was cut off before it finished).'),
         events = coalesce(events, '[]'::jsonb) || jsonb_build_array(jsonb_build_object('at', now(), 'kind', 'failed', 'text', 'Timed out while filling the form. Use Retry on this application or open the original job link.'))
     WHERE status = 'applying' AND updated_at < now() - interval '10 minutes'`);
 }
 
-export async function claimQueued(limit: number, onlyId?: string): Promise<{ id: string; profileId: string; jobId: string }[]> {
+/** What a finished row shows as its note: the flow's own note, else its error, so a failed row is never blank. */
+export function proofNoteFor(result: { proofNote?: string | null; error?: string | null; status?: string }): string | null {
+  const note = (result.proofNote || result.error || "").trim();
+  if (note) return note.slice(0, 2000);
+  return result.status === "failed" ? "The form could not be completed (no error detail from the career site)." : null;
+}
+
+/** ATSs whose flows run longer than Vercel's 300s function limit: on Vercel they stay queued for the GitHub apply worker. */
+export const WORKER_ONLY_SOURCES = ["workday", "icims", "amazon"] as const;
+const WORKER_ONLY_URL_RE = "(myworkdayjobs\\.com|icims\\.com|amazon\\.jobs)";
+
+export function excludedSourcesForRuntime(env: NodeJS.ProcessEnv = process.env): string[] {
+  return env.VERCEL ? [...WORKER_ONLY_SOURCES] : [];
+}
+
+/** SQL filter on applications (alias-free) that drops jobs from the excluded ATSs, by job source or apply URL host. */
+function excludeSql(excludeSources: string[]) {
+  if (!excludeSources.length) return sql``;
+  return sql`AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = applications.job_id AND (j.source = ANY(${excludeSources}::text[]) OR j.apply_url ~* ${WORKER_ONLY_URL_RE}))`;
+}
+
+export async function claimQueued(limit: number, onlyId?: string, excludeSources: string[] = []): Promise<{ id: string; profileId: string; jobId: string }[]> {
   const result = await getDb().execute(sql`
     UPDATE applications SET status = 'applying', updated_at = now()
     WHERE id IN (
-      SELECT id FROM applications WHERE status = 'queued' ${onlyId ? sql`AND id = ${onlyId}::uuid` : sql``}
+      SELECT id FROM applications WHERE status = 'queued' ${onlyId ? sql`AND id = ${onlyId}::uuid` : sql``} ${excludeSql(excludeSources)}
       ORDER BY updated_at ASC LIMIT ${limit} FOR UPDATE SKIP LOCKED
     )
     RETURNING id, profile_id, job_id`);
@@ -327,6 +350,7 @@ export async function processApplication(
         await addEvent(app.id, "tailored", `${resume.note} (${secs()})`);
       }
       const drafts: { label: string; answer: string }[] = [];
+      const llmDrafts: { label: string; answer: string }[] = [];
       const { applyOnPage } = await import("@/lib/apply/browser");
       const request: import("@/lib/apply/browser").ApplyRequest = {
         url: target.url,
@@ -343,6 +367,14 @@ export async function processApplication(
           const value = autoAnswer(label, options, ctx, kind);
           if (value) drafts.push({ label, answer: value });
           return value;
+        },
+        // After the rule/resume answers: one batched AI call for what is still missing. Any gateway error -> [] (old behaviour).
+        llmAnswer: async (questions) => {
+          const jobDescription = await fullDescription(job.id).catch(() => "");
+          return draftAnswersWithLlm(questions, { ...ctx, jobDescription });
+        },
+        onLlmAccepted: (accepted) => {
+          llmDrafts.push(...accepted);
         },
       };
       const deadline = atsDeadlineMs(source);
@@ -374,7 +406,11 @@ export async function processApplication(
         const n = await saveAutoAnswers(app.profileId, drafts).catch(() => 0);
         if (n) await addEvent(app.id, "auto_answers", `Answered ${n} new question${n > 1 ? "s" : ""} from your resume (saved as "Auto from resume" in Profiles)`).catch(() => undefined);
       }
-      const common = { answers: result.answers ?? [], proofPng: null, proofNote: result.proofNote?.slice(0, 2000) ?? null };
+      if (llmDrafts.length) {
+        const n = await saveAutoAnswers(app.profileId, llmDrafts, LLM_SOURCE).catch(() => 0);
+        await addEvent(app.id, "auto_llm", `AI drafted ${llmDrafts.length} answer${llmDrafts.length > 1 ? "s" : ""} from your resume and the job description${n ? ` (${n} saved to Profiles)` : ""}`).catch(() => undefined);
+      }
+      const common = { answers: result.answers ?? [], proofPng: null, proofNote: proofNoteFor(result) };
       if (result.status === "applied") {
         await addEvent(app.id, "applied", `Submitted. The career site confirmed the application (${secs()})`, { ...common, status: "applied", appliedAt: new Date(), missing: [] });
         return "applied";
@@ -406,6 +442,10 @@ export async function processApplication(
         });
         return "needs_info";
       }
+      if (result.missing.includes(NON_ENGLISH_MISSING)) {
+        await addEvent(app.id, "skipped", `Skipped: the application form is not in English (${secs()}).`, { ...common, status: "skipped", missing: [NON_ENGLISH_MISSING] });
+        return "skipped";
+      }
       if (result.status === "skipped" && result.missing.length) {
         const saved = await rememberQuestions(app.profileId, result.missing).catch(() => 0);
         if (saved) await addEvent(app.id, "saved_questions", `Added ${saved} new question${saved > 1 ? "s" : ""} to your saved answers (Profiles) to fill once`).catch(() => undefined);
@@ -423,7 +463,8 @@ export async function processApplication(
       await context.close().catch(() => undefined);
     }
   } catch (error) {
-    await addEvent(app.id, "failed", error instanceof Error ? error.message.slice(0, 200) : "Apply failed", { status: "failed" }).catch(() => undefined);
+    const message = error instanceof Error ? error.message : "Apply failed";
+    await addEvent(app.id, "failed", message.slice(0, 200), { status: "failed", proofNote: message.slice(0, 2000) || "Apply failed" }).catch(() => undefined);
     return "failed";
   } finally {
     if (!shared) await browser?.close().catch(() => undefined);
@@ -481,6 +522,7 @@ export async function drainQueue(
   const started = Date.now();
   const budget = options.budgetMs ?? 230_000;
   const lanes = Math.max(1, Math.min(8, options.concurrency ?? Number(process.env.APPLY_CONCURRENCY || 3)));
+  const exclude = excludedSourcesForRuntime();
   let processed = 0;
   let requeued = 0;
   let launchMs: number | null = null;
@@ -513,10 +555,10 @@ export async function drainQueue(
       if (ids) {
         const nextId = ids.shift();
         if (nextId === undefined) return;
-        [claimed] = await claimQueued(1, nextId);
+        [claimed] = await claimQueued(1, nextId, exclude);
         if (!claimed) continue;
       } else {
-        [claimed] = await claimQueued(1);
+        [claimed] = await claimQueued(1, undefined, exclude);
         if (!claimed) return;
       }
       const browser = await shared().catch(async (error: unknown) => {
@@ -558,14 +600,14 @@ export async function drainQueue(
   const secret = process.env.WORKER_SECRET || process.env.CRON_SECRET;
   if (allIds) {
     // A targeted batch hands the rest of its own ids to a fresh run (never tops the queue up with other jobs).
-    const left = allIds.length ? await getDb().execute(sql`SELECT id FROM applications WHERE status = 'queued' AND id = ANY(${allIds}::uuid[])`) : { rows: [] };
+    const left = allIds.length ? await getDb().execute(sql`SELECT id FROM applications WHERE status = 'queued' AND id = ANY(${allIds}::uuid[]) ${excludeSql(exclude)}`) : { rows: [] };
     const leftIds = (("rows" in left ? left.rows : left) as { id: string }[]).map((r) => r.id);
     if (leftIds.length && secret && options.origin) {
       await fetch(`${options.origin}/api/apply/run`, { method: "POST", headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" }, body: JSON.stringify({ ids: leftIds }), signal: AbortSignal.timeout(5_000) }).catch(() => undefined);
     }
     return processed;
   }
-  const remaining = await getDb().execute(sql`SELECT 1 FROM applications WHERE status = 'queued' LIMIT 1`);
+  const remaining = await getDb().execute(sql`SELECT 1 FROM applications WHERE status = 'queued' ${excludeSql(exclude)} LIMIT 1`);
   const rows = "rows" in remaining ? remaining.rows : remaining;
   if ((rows as unknown[]).length && secret && options.origin) {
     await fetch(`${options.origin}/api/apply/run`, { method: "POST", headers: { authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(5_000) }).catch(() => undefined);

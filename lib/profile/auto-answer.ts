@@ -28,6 +28,25 @@ export const SENSITIVE_RE =
 export const PERSONAL_ARTIFACT_RE =
   /paste .{0,40}\b(lines|instructions|prompt|file|config)|claude\.md|agents\.md|cursor rules|system prompt|instructions you give (your )?(coding )?(agents?|ai)|(open|visit|try|use|test) [\w.-]+\.(com|io|app|ai|co)\b.{0,80}\b(phone|browser|device)|which (phone|browser|device)|what did the ai do|worst thing you had to fix|(attach|upload|include) (a |your )?(screenshot|recording|video|file)|record (a|your) (video|loom|screen)/i;
 
+/** "Why WHOOP?", "Why Acme Health?": a short why-this-company prompt. */
+export const WHY_COMPANY_RE = /^why\s+(?!not\b)[a-z0-9 .&'’-]{2,40}\??$/i;
+
+function todayMdy(now = new Date()): string {
+  return `${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}/${now.getFullYear()}`;
+}
+
+export const NON_ENGLISH_MISSING = "Non-English application form";
+const NON_ENGLISH_RE =
+  /(^|[^\p{L}])(volledige naam|voornaam|achternaam|telefoon(nummer)?|woonplaats|motivatie(brief)?|sollicit\p{L}*|geboortedatum|vorname|nachname|telefonnummer|anschreiben|lebenslauf|wohnort|bewerbung\p{L}*|geburtsdatum|straße|anrede|prénom|nom de famille|téléphone|courriel|lettre de motivation|code postal|date de naissance|apellidos?|nombre( completo)?|teléfono|correo( electrónico)?|ciudad|carta de presentación|fecha de nacimiento|sobrenome|telefone|currículo|cognome|telefono|indirizzo)($|[^\p{L}])/iu;
+
+/** True when most of the form's labels are Dutch/German/French/Spanish/Portuguese/Italian (he applies in English only). */
+export function isNonEnglishForm(labels: string[]): boolean {
+  const list = labels.map((l) => l.trim()).filter((l) => l.length > 1);
+  if (list.length < 2) return false;
+  const hits = list.filter((l) => NON_ENGLISH_RE.test(l)).length;
+  return hits >= 2 && hits / list.length >= 0.4;
+}
+
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 function toMonth(value: string | undefined, now = new Date()): number | null {
   if (!value) return null;
@@ -193,6 +212,19 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
   // first-hand account of using an AI tool on a personal project. Resume bullets would be a made-up answer, so he answers.
   if (PERSONAL_ARTIFACT_RE.test(q)) return null;
   const pick = (value: string | null) => (value == null ? null : options.length ? matchOption(value, options) : value);
+  const bare = q.replace(/\*/g, "").replace(/\s+/g, " ").trim();
+  // A plain "Date" box (no signature wording; those are SENSITIVE above): today's date.
+  if (!options.length && /^(date|today'?s date|current date)\s*:?$/i.test(bare)) return todayMdy();
+  // "Commercial (software/dev/engineering) experience": answered from the resume's total years.
+  if (/commercial\s+(?:(?:software|dev|development|engineering|programming)\s+)*experience/i.test(q)) {
+    const years = totalYears(ctx);
+    if (years == null) return null;
+    if (/how many|number of years/i.test(q) || (/years of/i.test(q) && !yesNoStart(q))) return options.length ? pickYearsBand(years, options) ?? pick(String(years)) : String(years);
+    const min = /(\d+)\+?\s*(?:or more\s*)?years?/i.exec(q);
+    const yes = years >= (min ? Number(min[1]) : 1);
+    if (options.length || yesNoStart(q)) return pick(yes ? "Yes" : "No");
+    return yes ? `Yes, ${years}+ years of commercial software engineering experience.` : null;
+  }
   // Greenhouse education block: Discipline / field of study and start/end month + year, from the resume's latest degree.
   {
     const edu = ctx.resume?.education?.[0];
@@ -251,7 +283,7 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     const why = autoAnswer("Why are you interested in this role?", [], ctx, kind);
     return why ? `Dear Hiring Team,\n\n${why}\n\nThank you for your time and consideration.`.slice(0, 1500) : null;
   }
-  if (/what attracted you|why (do you want|are you interested|would you like|are you applying|did you apply)|why (this|our|us|the)\b|why .{0,30}(role|position|company|team|join)|what (interests|excites|draws) you|interest in (this|the|our|working)/i.test(q) && !options.length) {
+  if ((/what attracted you|why (do you want|are you interested|would you like|are you applying|did you apply)|why (this|our|us|the)\b|why .{0,30}(role|position|company|team|join)|what (interests|excites|draws) you|interest in (this|the|our|working)/i.test(q) || WHY_COMPANY_RE.test(bare)) && !options.length) {
     const ex = bestBullets(`${q} ${ctx.job?.title ?? ""}`, ctx, 1)[0];
     const skills = found.slice(0, 3).join(", ");
     const title = ctx.job?.title?.trim();
