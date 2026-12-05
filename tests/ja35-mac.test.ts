@@ -51,3 +51,45 @@ describe("mac worker", () => {
     expect(configProblems({ DATABASE_URL: "x", APP_ENCRYPTION_KEY: "y", GEMINI_API_KEY: "z", APPLYKAR_URL: "u", WORKER_SECRET: "s" } as never)).toEqual([]);
   });
 });
+
+describe("mac state machine pieces", () => {
+  test("typing delay parses ranges and is off by default", async () => {
+    const { typingDelayMs } = await import("@/lib/apply/browser");
+    expect(typingDelayMs("")).toBe(0);
+    expect(typingDelayMs("50")).toBe(50);
+    expect(typingDelayMs("30-70", () => 0)).toBe(30);
+    expect(typingDelayMs("30-70", () => 0.999)).toBe(70);
+  });
+
+  test("handleCaptcha only detects; manual review state is encrypted and round-trips", async () => {
+    const { chromium } = await import("playwright");
+    const { detectCaptcha, captureManualReview, openManualReview } = await import("@/lib/apply/manual-review");
+    const prev = process.env.APP_ENCRYPTION_KEY;
+    process.env.APP_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const ctx = await browser.newContext();
+      const page = await ctx.newPage();
+      await page.route("https://jobs.example.com/**", (r) => r.fulfill({ contentType: "text/html", body: "<form><div class='g-recaptcha' style='width:304px;height:78px'></div><textarea id='g-recaptcha-response'></textarea></form>" }));
+      await page.goto("https://jobs.example.com/apply");
+      await ctx.addCookies([{ name: "sess", value: "abc", url: "https://jobs.example.com" }]);
+      expect(await detectCaptcha(page)).toBe("recaptcha");
+      // Nothing is written into the captcha response field.
+      expect(await page.locator("#g-recaptcha-response").inputValue()).toBe("");
+      const sealed = await captureManualReview(page, "recaptcha");
+      expect(sealed).toMatch(/^v1:/);
+      expect(sealed).not.toContain("abc");
+      const back = openManualReview(sealed);
+      expect(back?.url).toBe("https://jobs.example.com/apply");
+      expect(back?.cookies.map((c) => c.name)).toEqual(["sess"]);
+      await page.setContent("<p>no captcha</p>");
+      expect(await detectCaptcha(page)).toBeNull();
+      delete process.env.APP_ENCRYPTION_KEY;
+      expect(await captureManualReview(page, null)).toBeNull();
+    } finally {
+      await browser.close();
+      if (prev === undefined) delete process.env.APP_ENCRYPTION_KEY;
+      else process.env.APP_ENCRYPTION_KEY = prev;
+    }
+  });
+});

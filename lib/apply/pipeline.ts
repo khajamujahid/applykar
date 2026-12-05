@@ -5,7 +5,7 @@ import { assertPublicUrl } from "@/lib/url-safety";
  * Runs inside a Vercel function (instant, serverless Chromium) and in the GitHub worker (backup / cron).
  */
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
@@ -18,6 +18,7 @@ import { applyTarget } from "@/lib/apply/hosts";
 import { CAPTCHA_MISSING, isHumanChallenge, isSiteBlocked } from "@/lib/apply/challenge";
 import { applyContextOptions, stealthPage } from "@/lib/apply/session";
 import { liveClaimsSql, macOnline } from "@/lib/apply/heartbeat";
+import { handleCaptcha, MANUAL_REVIEW_MISSING } from "@/lib/apply/manual-review";
 import { mailWaiter } from "@/lib/apply/mail-wait";
 import { OWNER_NAME } from "@/lib/profile/defaults";
 import { getAnswers, getProfile, rememberQuestions, saveAutoAnswers } from "@/lib/services/profiles";
@@ -578,6 +579,18 @@ export async function processApplication(
           proofNote: result.proofNote ?? "Needs you: blocked. Open the original job link to apply. Applykar will not bypass it.",
         });
       }
+      if (isHumanChallenge(result.error, result.proofNote, result.missing) && process.env.APPLY_RUNTIME === "mac") {
+        // Mac worker, standalone: save where the form stopped (URL + cookies, encrypted) for "Resume manual review".
+        const kind = await handleCaptcha(page as never, app.id).catch(() => null);
+        const saved = Boolean((await getDb().select({ m: applications.manualReview }).from(applications).where(eq(applications.id, app.id)).limit(1))[0]?.m);
+        await addEvent(app.id, "needs_manual_review", `Needs manual review: ${kind ?? "captcha"}. Applykar will not solve it. ${saved ? "On your Mac run: bash ~/applykar-worker/mac-worker/review.sh " + app.id.slice(0, 8) : "Open the job link and finish it."} (${secs()})`, {
+          ...common,
+          status: "needs_info",
+          missing: [MANUAL_REVIEW_MISSING],
+          proofNote: result.proofNote ?? "Needs manual review: captcha. Applykar will not solve it.",
+        });
+        return "needs_info";
+      }
       if (isHumanChallenge(result.error, result.proofNote, result.missing)) {
         const where = result.error?.match(/captcha (before submit|after Submit was clicked) \(([^)]*)\)/);
         // Counted separately from Skipped: the answers and tailored resume are saved on the application, and the
@@ -610,6 +623,8 @@ export async function processApplication(
       return "failed";
     } finally {
       await context.close().catch(() => undefined);
+      // The tailored resume PDF is only needed while the form is open.
+      await rm(path.join(os.tmpdir(), "applykar", app.id), { recursive: true, force: true }).catch(() => undefined);
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : "Apply failed";

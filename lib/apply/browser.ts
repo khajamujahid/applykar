@@ -439,6 +439,12 @@ export async function fillControl(page: Page, id: string, value: string, label?:
   }
   value = await fieldValue(control, value, label);
   const t1 = Date.now();
+  // Mac worker (APPLY_TYPE_DELAY_MS="30-70"): type short text key by key so sites that only react to key events see it.
+  const typeDelay = typingDelayMs();
+  if (typeDelay && value.length <= 300 && (await typeInto(control, value, typeDelay))) {
+    dbg(`typed ${Date.now() - t1}ms`);
+    return;
+  }
   await control.fill(value).catch((e) => dbg(`fill err ${String(e).slice(0, 200)}`));
   dbg(`fill ${Date.now() - t1}ms`);
   const current = await control.inputValue({ timeout: 2_000 }).catch(() => "");
@@ -465,6 +471,25 @@ export async function fillControl(page: Page, id: string, value: string, label?:
       if (process.env.APPLY_DEBUG) dbg(`html ${(await control.evaluate((el: Element) => (el.parentElement?.parentElement?.outerHTML ?? el.outerHTML).slice(0, 900)).catch(() => ""))}`);
     }
   }
+}
+
+/** Per-key typing delay from APPLY_TYPE_DELAY_MS ("30-70" = random in that range, "50" = fixed); 0 when unset. */
+export function typingDelayMs(spec = process.env.APPLY_TYPE_DELAY_MS ?? "", rand = Math.random): number {
+  const m = /^\s*(\d+)\s*(?:-\s*(\d+))?\s*$/.exec(spec);
+  if (!m) return 0;
+  const lo = Number(m[1]);
+  const hi = m[2] ? Math.max(lo, Number(m[2])) : lo;
+  return Math.round(lo + rand() * (hi - lo));
+}
+
+async function typeInto(control: ReturnType<Page["locator"]>, value: string, delay: number): Promise<boolean> {
+  const editable = await control.evaluate((el: Element) => (el instanceof HTMLInputElement && !["file", "checkbox", "radio", "hidden"].includes(el.type)) || el instanceof HTMLTextAreaElement).catch(() => false);
+  if (!editable) return false;
+  await control.fill("").catch(() => undefined);
+  const clicked = await control.click({ timeout: 2_000 }).then(() => true).catch(() => false);
+  if (!clicked || !(await control.evaluate((el: Element) => el === document.activeElement).catch(() => false))) return false;
+  await control.pressSequentially(value, { delay, timeout: value.length * (delay + 30) + 5_000 }).catch(() => undefined);
+  return sameValue(await control.inputValue({ timeout: 2_000 }).catch(() => ""), value);
 }
 
 /** "$95,000–$120,000 per year (or $65/hr)" -> "95000": the first figure, for fields that only take one number. */

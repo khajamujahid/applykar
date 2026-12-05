@@ -5,6 +5,13 @@
  *   npx tsx scripts/mac-worker.ts          run forever (pm2 keeps it alive)
  *   npx tsx scripts/mac-worker.ts --once   one drain, then exit
  *   npx tsx scripts/mac-worker.ts --dry    check config + what it would claim; claims nothing, writes nothing
+ *
+ * Per job (lib/apply/pipeline.ts processApplication, shared with the cloud worker): atomic claim (queued -> applying,
+ * FOR UPDATE SKIP LOCKED) -> tailored resume PDF in a temp folder -> ATS adapter, else the Gemini form agent
+ * (same agentActions as POST /api/agent/map-fields) page by page -> Workday sign-in/create with the saved
+ * ats_password -> emailed code via Gmail -> required-field pre-flight -> submit -> confirmation -> full-page proof +
+ * answers in Neon, status applied + applied_at -> temp PDF deleted, tabs closed. A captcha stops the job as
+ * "Needs manual review" with its URL + cookies saved encrypted (scripts/mac-review.ts reopens it). No solver.
  */
 import os from "node:os";
 import { config } from "dotenv";
@@ -13,6 +20,11 @@ config({ path: process.env.APPLYKAR_ENV || ".env" });
 config({ path: ".env.local" });
 process.env.APPLY_RUNTIME = "mac";
 process.env.APPLY_CONCURRENCY ||= "2";
+// Mac state machine defaults: emailed codes polled every 3s for up to 90s; text typed at 30-70 ms per key.
+process.env.MAIL_WAIT_MS ||= "3000";
+process.env.MAIL_WAIT_ATTEMPTS ||= "30";
+process.env.VERIFY_POLL_MS ||= "3000";
+process.env.APPLY_TYPE_DELAY_MS ??= "30-70";
 
 const REQUIRED = ["DATABASE_URL", "APP_ENCRYPTION_KEY"] as const;
 const workerId = `mac:${process.env.MAC_WORKER_ID || os.hostname()}`;

@@ -278,6 +278,8 @@ export const applications = pgTable(
     answers: jsonb("answers").notNull().default(sql`'[]'::jsonb`),
     missing: text("missing").array().notNull().default(sql`'{}'::text[]`),
     proofPng: bytea("proof_png"),
+    /** Mac worker captcha hand-off: encrypted JSON {url, cookies, kind, at} to reopen the form in his Chrome. */
+    manualReview: text("manual_review"),
     jobSnapshot: jsonb("job_snapshot"),
     createdAt: timestamps.createdAt,
     updatedAt: timestamps.updatedAt,
