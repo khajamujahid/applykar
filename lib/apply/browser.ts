@@ -8,6 +8,7 @@ import type { AnswerRecord } from "@/lib/domain";
 import { DECLINE_RE, matchOption } from "@/lib/profile/answer-catalog";
 import { planForm, type Applicant, type ApplyPlan, type AutoAnswerer, type FormQuestion } from "@/lib/apply/plan";
 import { fillMissingWithLlm, type LlmAnswerer, type LlmDraft } from "@/lib/profile/llm-answer";
+import { uploadResume } from "@/lib/apply/resume-upload";
 import { isNonEnglishForm, NON_ENGLISH_MISSING } from "@/lib/profile/auto-answer";
 import { assertApplyHost, type ApplySource } from "@/lib/apply/hosts";
 import { blockedResult, challengeResult, isTypedHumanCheck } from "@/lib/apply/challenge";
@@ -651,6 +652,26 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
   const shoot = async () => {
     await snap();
   };
+  // Resume upload with a real completion check (lib/apply/resume-upload). A rejected / unconfirmed upload fails the
+  // application with the site's message instead of submitting without a resume.
+  let resumeDone: string | null = null;
+  const uploadResumeStep = async (): Promise<ApplyResult | null> => {
+    if (!request.resumeFilePath) return null;
+    const outcome = await uploadResume(page, request.resumeFilePath, { debug: Boolean(process.env.APPLY_DEBUG) }).catch((e: unknown) => ({ ok: false as const, error: `Resume upload error: ${e instanceof Error ? e.message.slice(0, 160) : "unknown"}` }));
+    if (!outcome) return null;
+    if (!outcome.ok) {
+      await shoot();
+      return { status: "failed", missing: ["Resume"], proofNote: outcome.error, screenshotPath, error: outcome.error };
+    }
+    resumeDone = outcome.filename;
+    request.uploadedResume = outcome.filename;
+    return null;
+  };
+  // Rippling parses the uploaded resume and rewrites name/email/phone: upload first, then type our answers over it.
+  if (request.source === "rippling" && request.resumeFilePath && (await page.locator("input[type='file']").count().catch(() => 0)) > 0) {
+    const up = await uploadResumeStep();
+    if (up) return up;
+  }
   // Country first: changing it re-renders (and clears) the state/province picker on many forms.
   const isCountry = (label: string) => /^\s*country\b(?!.*(citizen|code))/i.test(label);
   const ordered = [...plan.answers.filter((a) => isCountry(a.label)), ...plan.answers.filter((a) => !isCountry(a.label))];
@@ -773,34 +794,11 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     }
     filled.push({ question: answer.label, answer: answer.value });
   }
-  if (request.resumeFilePath && (await page.locator("input[type='file']").count()) > 0) {
-    // Pick the real resume field: id/name says resume/cv, else a PDF-accepting input that is not an
-    // "Autofill from resume" picker (Ashby) or a photo field (Workable).
-    const index = await page.evaluate(() => {
-      const inputs = Array.from(document.querySelectorAll<HTMLInputElement>("input[type='file']"));
-      for (let n = 0; n < inputs.length; n += 1) {
-        const i = inputs[n];
-        if (/resume|\bcv\b|curriculum/i.test(`${i.id} ${i.name} ${i.getAttribute("aria-label") ?? ""}`)) return n;
-      }
-      let fallback = -1;
-      for (let n = 0; n < inputs.length; n += 1) {
-        const i = inputs[n];
-        if (i.accept && !/pdf|\.doc/i.test(i.accept)) continue;
-        if (fallback < 0) fallback = n;
-        const around = (i.closest("[class*='field'], fieldset, section, div")?.textContent ?? "").toLowerCase();
-        if (!around.includes("autofill")) return n;
-      }
-      return fallback;
-    });
-    if (index >= 0) {
-      const file = page.locator("input[type='file']").nth(index);
-      const ok = await file.setInputFiles(request.resumeFilePath).then(() => true).catch(() => false);
-      if (ok) {
-        await page.waitForTimeout(800).catch(() => undefined);
-        filled.push({ question: "Resume", answer: path.basename(request.resumeFilePath) });
-      }
-    }
-  } else if (plan.resume && request.resumeText.trim()) {
+  if (request.resumeFilePath && !resumeDone && (await page.locator("input[type='file']").count()) > 0) {
+    const up = await uploadResumeStep();
+    if (up) return up;
+    if (resumeDone) filled.push({ question: "Resume", answer: resumeDone });
+  } else if (!resumeDone && !request.resumeFilePath && plan.resume && request.resumeText.trim()) {
     const directory = path.join(os.tmpdir(), "applykar", "resumes");
     await mkdir(directory, { recursive: true });
     const filename = request.resumeFilename?.replace(/[^\w.-]+/g, "-") || "resume.txt";
@@ -809,6 +807,7 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     const file = page.locator("input[type='file']").first();
     if ((await file.count()) > 0 && resumePath.endsWith(".txt")) await file.setInputFiles(resumePath);
   }
+  if (resumeDone && !filled.some((f) => f.question === "Resume")) filled.push({ question: "Resume", answer: resumeDone });
   mark("resume");
   // Never report ready while a required control (text, select, combobox, radio group, checkbox) is still empty.
   const emptyRequired = await emptyRequiredFields(page).catch(() => [] as string[]);
