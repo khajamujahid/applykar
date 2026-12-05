@@ -17,8 +17,8 @@ test("'located in DFW ... no relocation' is not the relocation answer", () => {
 
 test("salary figures", async () => {
   const { salaryRange, singleFigure } = await import("@/lib/apply/browser");
-  expect(salaryRange("$95,000–$120,000 per year (or C2C at $65/hr+)")).toBe("95000-120000");
-  expect(salaryRange("$95k-$120k")).toBe("95000-120000");
+  expect(salaryRange("$95,000–$120,000 per year (or C2C at $65/hr+)")).toBe("$95,000 - $120,000");
+  expect(salaryRange("$95k-$120k")).toBe("$95,000 - $120,000");
   expect(singleFigure("$95,000–$120,000 per year")).toBe("95000");
 });
 
@@ -62,4 +62,15 @@ test("SMS opt-in radio picks No", async () => {
   const { ruleAnswer } = await import("@/lib/profile/rules");
   expect(ruleAnswer("Check Yes or No to indicate your agreement to receive text message updates from Mod Op regarding your job application.", ["Yes - I consent to receiving text messages", "No - I do not consent to receiving text messages"], () => null)).toEqual({ value: "No - I do not consent to receiving text messages" });
   expect(ruleAnswer("Check Yes or No to indicate your agreement to receive text message updates.", ["Yes - I consent to receiving text messages", "No - I do not consent to receiving text messages"], (k) => (k === "sms_consent" ? "Yes" : null))).toEqual({ value: "Yes - I consent to receiving text messages" });
+});
+
+test("salary labels and posted-base yes/no", async () => {
+  const { isSalaryExpectation } = await import("@/lib/apply/browser");
+  const { ruleAnswer } = await import("@/lib/profile/rules");
+  expect(isSalaryExpectation("What is your desired salary range? A numerical answer is required")).toBe(true);
+  expect(isSalaryExpectation("Desired hourly rate")).toBe(false);
+  const none = () => null;
+  expect(ruleAnswer("The base salary is $110,000. Does that work for you?", ["Yes", "No"], none)).toEqual({ value: "Yes" });
+  expect(ruleAnswer("The base salary is $95,000. Does that work for you?", ["Yes", "No"], none)).toEqual({ value: "Yes" });
+  expect(ruleAnswer("The base salary is $80,000. Does that work for you?", ["Yes", "No"], none)).toMatchObject({ leave: true });
 });

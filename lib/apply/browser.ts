@@ -531,29 +531,40 @@ export function singleFigure(value: string): string | null {
   return String(Math.round(Number(m[1]) * (m[2] ? 1000 : 1)));
 }
 
-/** "$95,000–$120,000 per year (or C2C at $65/hr+)" -> "95000-120000" (first two annual figures), else null. */
+/** "$95,000–$120,000 per year (or C2C at $65/hr+)" -> "$95,000 - $120,000" (first two annual figures), else null. */
 export function salaryRange(value: string): string | null {
   const nums = [...value.replace(/,/g, "").matchAll(/(\d+(?:\.\d+)?)\s*(k)?\b/gi)].map((m) => Math.round(Number(m[1]) * (m[2] ? 1000 : 1))).filter((n) => n >= 10_000);
-  return nums.length >= 2 ? `${nums[0]}-${nums[1]}` : null;
+  const usd = (n: number) => `$${n.toLocaleString("en-US")}`;
+  return nums.length >= 2 ? `${usd(nums[0]!)} - ${usd(nums[1]!)}` : null;
+}
+
+/** Annual salary-expectation question (not hourly rate, not a yes/no about a posted figure). */
+export function isSalaryExpectation(label: string): boolean {
+  return /(desired|expected|expectation|target|minimum|requested)\b.{0,40}(compensation|salary|pay)|(salary|compensation|pay) (expectation|requirement|range)|salary\b/i.test(label) && !/hour|\/hr|rate per|explain|describe|why|comment|\$\s?\d/i.test(label);
 }
 
 /** Reshape a saved answer for the input it goes into: one figure for numeric fields, ISO dates for date inputs. */
 async function fieldValue(control: import("playwright-core").Locator, value: string, label?: string): Promise<string> {
-  // #41: a desired-pay box gets one figure; "$65 per hour or higher (C2C)" typed into a digit mask becomes "652".
-  if (label && /(desired|expected|target|minimum)\b.{0,40}(compensation|salary|pay|rate)|hourly (rate|compensation|pay)|rate per hour|pay rate/i.test(label) && !/explain|describe|why|comment/i.test(label) && /\d/.test(value) && /[a-z]/i.test(value.replace(/\b(k|usd)\b/gi, ""))) {
+  const numericOnly = Boolean(label && /numer(ical|ic) (answer|value|response)|numbers? only|digits only|whole number/i.test(label));
+  // Salary (profile $95k-$120k): numeric fields get "95000", free text gets "$95,000 - $120,000".
+  if (label && isSalaryExpectation(label) && /\d/.test(value)) {
+    const kind = await control.evaluate((node: Element) => {
+      const el = node as HTMLInputElement;
+      return `${(el.getAttribute("type") || "").toLowerCase()} ${(el.getAttribute("inputmode") || "").toLowerCase()} ${el.getAttribute("pattern") || ""}`;
+    }).catch(() => "");
+    const numericInput = numericOnly || /^number\b|numeric|decimal|\\d|\[0-9/.test(kind);
+    const out = numericInput ? singleFigure(value) : salaryRange(value) ?? value;
+    if (out) return out;
+  }
+  // #41: a desired hourly pay box gets one figure; "$65 per hour or higher (C2C)" typed into a digit mask becomes "652".
+  if (label && /hourly (rate|compensation|pay)|rate per hour|pay rate/i.test(label) && !/explain|describe|why|comment/i.test(label) && /\d/.test(value) && /[a-z]/i.test(value.replace(/\b(k|usd)\b/gi, ""))) {
     const one = singleFigure(value);
     if (one) return one;
   }
-  // "A numerical answer is required" (Rippling salary questions): one plain number, never "$95,000 - $120,000".
-  const numericOnly = Boolean(label && /numer(ical|ic) (answer|value|response)|numbers? only|digits only|whole number/i.test(label));
+  // "A numerical answer is required": one plain number.
   if (numericOnly && /\d/.test(value) && /[^\d]/.test(value.trim())) {
     const one = singleFigure(value);
     if (one) return one;
-  }
-  // A free-text salary *range* question gets "95000-120000" (the annual range from his answer, no hourly add-on).
-  if (!numericOnly && label && /(salary|compensation|pay)\b.{0,30}\brange|range\b.{0,30}(salary|compensation|pay)/i.test(label)) {
-    const range = salaryRange(value);
-    if (range) return range;
   }
   const info = await control
     .evaluate((node: Element) => {
