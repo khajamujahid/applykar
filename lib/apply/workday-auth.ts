@@ -6,7 +6,7 @@ export const ATS_PASSWORD_KEY = "ats_password";
 export const ATS_PASSWORD_FALLBACK_KEY = "ats_password_fallback";
 
 export const WORKDAY_SIGNIN_FAIL_RE =
-  /incorrect (password|email)|invalid (password|email|credentials|login)|password (is )?(incorrect|invalid|does not match)|wrong password|we don't recognize|didn't match|do not match our records|unable to (sign|log) in|sign[- ]in (failed|unsuccessful)|authentication failed|login failed/i;
+  /incorrect (password|email)|invalid (password|email|credentials|login)|password (is )?(incorrect|invalid|does not match)|wrong (email( address)? or )?password|account (might|may) be locked|we don't recognize|didn't match|do not match our records|unable to (sign|log) in|sign[- ]in (failed|unsuccessful)|authentication failed|login failed/i;
 
 export function workdaySignInPasswords(answers: AnswerRecord[]): { primary: string | null; fallback: string | null } {
   const primary = savedValue(answers, ATS_PASSWORD_KEY);

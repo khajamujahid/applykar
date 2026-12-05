@@ -938,6 +938,31 @@ export async function applyWorkday(page: Page, request: ApplyRequest): Promise<A
     if (fallback && !creatingNow && (stillAfter || isWorkdaySignInFailure(errorsAfter))) {
       await workdayAuthFields(page, request.applicant?.email ?? "", fallback);
     }
+    // Sign-in still rejected ("wrong email address or password"): there may be no account on this tenant yet, so try
+    // Create Account once. If that also fails, stop with a clear reason (never keep retrying: it can lock the account).
+    const authErrors = async () => ((await page.locator("[data-automation-id='errorMessage'], [data-automation-id='errorBanner'], [data-automation-id='errorList'], [role='alert']").allInnerTexts().catch(() => [])) as string[]).join(" ");
+    const onPassword = async () => (await page.locator("[data-automation-id='password']").first().isVisible().catch(() => false))
+      && !(await page.locator("[data-automation-id='pageFooterNextButton'], [data-automation-id='bottom-navigation-next-button']").first().isVisible().catch(() => false));
+    if ((await onPassword()) && isWorkdaySignInFailure(await authErrors())) {
+      const create = page.locator("[data-automation-id='createAccountLink']").or(page.getByRole("button", { name: /^create account$/i })).or(page.getByRole("link", { name: /^create account$/i })).first();
+      if (!creatingNow && (await create.isVisible().catch(() => false))) {
+        await create.click({ force: true }).catch(() => undefined);
+        await page.locator("[data-automation-id='verifyPassword']").first().waitFor({ timeout: 8_000 }).catch(() => undefined);
+        if (await page.locator("[data-automation-id='verifyPassword']").first().isVisible().catch(() => false)) {
+          await workdayAuthFields(page, request.applicant?.email ?? "", password);
+        }
+      }
+      if (await onPassword()) {
+        const host = (() => { try { return new URL(page.url()).hostname; } catch { return "this Workday site"; } })();
+        const why = (await authErrors()).replace(/\s+/g, " ").trim().slice(0, 160);
+        return {
+          status: "skipped",
+          missing: [`Workday sign-in failed on ${host}: wrong password or locked account`],
+          proofNote: `Workday would not sign in on ${host}${why ? ` ("${why}")` : ""}. Use "Forgot your password?" there, then save that password as ats_password in Settings, and press Retry.`,
+          screenshotPath: await shot(page, "workday"),
+        };
+      }
+    }
     if (/verify your (?:email|account)|verification email|resend account verification/i.test(await page.locator("body").innerText())) {
       const started = Date.now();
       const maxMs = Number(process.env.WORKDAY_VERIFY_WAIT_MS || 180_000);

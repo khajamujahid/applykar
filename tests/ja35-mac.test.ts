@@ -93,3 +93,9 @@ describe("mac state machine pieces", () => {
     }
   });
 });
+
+test("Leidos Workday sign-in error counts as a sign-in failure", async () => {
+  const { isWorkdaySignInFailure } = await import("@/lib/apply/workday-auth");
+  expect(isWorkdaySignInFailure("You may have entered the wrong email address or password or your account might be locked.")).toBe(true);
+  expect(isWorkdaySignInFailure("Please enter your email")).toBe(false);
+});
