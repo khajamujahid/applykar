@@ -484,9 +484,9 @@ export function atsDeadlineMs(source: string): number {
   const limits: Record<string, number> = {
     lever: 110_000,
     ashby: 110_000,
-    breezy: 60_000,
-    jazzhr: 60_000,
-    recruitee: 60_000,
+    breezy: 90_000,
+    jazzhr: 90_000,
+    recruitee: 90_000,
     workable: 75_000,
     bamboohr: 75_000,
     rippling: 90_000,

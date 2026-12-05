@@ -161,7 +161,7 @@ export function matchAnswerKey(label: string, answers: AnswerRecord[] = []): str
   const exact = custom.find((a) => norm(a.question) === norm(text) || a.key === customAnswerKey(text));
   // "Are you legally authorized to work in the U.S. without (current or future) visa sponsorship?" asks about
   // authorization (Yes for a Green Card holder), not "do you need sponsorship" (No).
-  const authWithoutSponsor = /\b(authori[sz]ed|eligible|permitted|legally able|right)\b.{0,60}\b(without|with no|no need for|not (require|need)|free (of|from))\b.{0,40}sponsor/i.test(text) && !/^(do|will|would|does|did) (you|the candidate)\b.{0,40}\b(require|need)\b/i.test(text);
+  const authWithoutSponsor = /\bcitizen or (legally |currently )?(authori[sz]ed|eligible)\b/i.test(text) || /\b(authori[sz]ed|eligible|permitted|legally able|right)\b.{0,60}\b(without|with no|no need for|not (require|need)|free (of|from))\b.{0,40}sponsor/i.test(text) && !/^(do|will|would|does|did) (you|the candidate)\b.{0,40}\b(require|need)\b/i.test(text);
   const entry = authWithoutSponsor ? MATCH_ORDER.find((e) => e.key === "work_authorization") : MATCH_ORDER.find((e) => e.match.test(text));
   // A blank custom question saved before the catalog covered it must not hide the catalog answer.
   if (exact && (exact.answer.trim() || !entry)) return exact.key;

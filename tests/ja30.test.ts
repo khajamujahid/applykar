@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { autoAnswer, disciplineFallback } from "@/lib/profile/auto-answer";
 import { agreeAnswer, ruleAnswer } from "@/lib/profile/rules";
-import { matchAnswerKey, matchOption } from "@/lib/profile/answer-catalog";
-import { lacksClearance, pickJobs, requiresClearance } from "@/lib/apply/auto-pick";
+import { ANSWER_CATALOG, matchAnswerKey, matchOption } from "@/lib/profile/answer-catalog";
+import { isNotCitizen, lacksClearance, pickJobs, requiresCitizenship, requiresClearance } from "@/lib/apply/auto-pick";
 import { uploadResumeForCertifications } from "@/lib/apply/resume-upload";
 import { parseResumeText } from "@/lib/resume/parse-text";
 
@@ -87,12 +87,71 @@ describe("Recruitee privacy consent and Breezy state / location", () => {
     expect(ruleAnswer("Which state do you currently live in?", ["DC", "VA", "TX", "GA", "FL", "MD", "Other"], saved)).toEqual({ value: "Other" });
     expect(ruleAnswer("Which state do you currently live in?", ["NY", "CT", "Other"], saved)).toEqual({ value: "CT" });
   });
-  it("applying-for location picks the state nearest Connecticut", () => {
-    expect(ruleAnswer("Which location are you applying for", ["VA, US", "TX, US", "FL, US", "DC, US", "MD, US"], saved)).toEqual({ value: "MD, US" });
+  it("applying-for location: exact home state, then Remote, then United States, then Other, else unanswered (never a neighbouring state)", () => {
+    const q = "Which location are you applying for";
+    expect(ruleAnswer(q, ["VA, US", "TX, US", "FL, US", "DC, US", "MD, US"], saved)).toBeNull();
+    expect(ruleAnswer(q, ["VA, US", "CT, US", "MD, US"], saved)).toEqual({ value: "CT, US" });
+    expect(ruleAnswer(q, ["VA, US", "Remote", "MD, US"], saved)).toEqual({ value: "Remote" });
+    expect(ruleAnswer(q, ["VA, US", "United States", "MD, US"], saved)).toEqual({ value: "United States" });
+    expect(ruleAnswer(q, ["VA, US", "Other"], saved)).toEqual({ value: "Other" });
   });
   it("authorized without sponsorship maps to work authorization, not the sponsorship No", () => {
     expect(matchAnswerKey("Are you legally authorized to work in the U.S. without current or future visa sponsorship?")).toBe("work_authorization");
     expect(matchAnswerKey("Will you now or in the future require sponsorship?")).toBe("sponsorship");
+  });
+});
+
+describe("work authorization vs sponsorship polarity", () => {
+  const catalogValue = (q: string) => {
+    const key = matchAnswerKey(q)!;
+    const entry = ANSWER_CATALOG.find((e) => e.key === key)!;
+    return { key, picked: matchOption(entry.answer, ["Yes", "No"]) };
+  };
+  it("authorized / eligible to work without sponsorship or visa -> Yes", () => {
+    for (const q of [
+      "Are you legally authorized to work in the U.S. without current or future visa sponsorship?",
+      "Are you authorized to work for Zipline in the United States without sponsorship now?",
+      "Are you authorized to work in the United States without Visa Sponsorship or EAD?",
+      "Are you legally eligible to work in the United States without sponsorship now or in the future?",
+      "Are you eligible to work in the United States now or in the future without sponsorship?",
+      "Are you currently authorized to work in the United States without work visa sponsorship?",
+      "Are you legally authorized to work in the US for any employer without sponsorship?",
+      "Are you a U.S. Citizen or Authorized to Work in the United States and able to demonstrate physical residency in the U.S. for at least three of the past five years?",
+    ]) {
+      expect(catalogValue(q), q).toEqual({ key: "work_authorization", picked: "Yes" });
+    }
+  });
+  it("require / need sponsorship -> No", () => {
+    for (const q of ["Will you now or in the future require sponsorship?", "Do you require visa sponsorship?", "Do you now require visa sponsorship for employment?", "Will you now or in the future require employment sponsorship?"]) {
+      expect(catalogValue(q), q).toEqual({ key: "sponsorship", picked: "No" });
+    }
+  });
+});
+
+describe("citizens-only skip", () => {
+  it("matches citizens-only wording and ITAR, not ordinary work authorization", () => {
+    for (const t of ["US Citizens only", "U.S. citizens only.", "Must be a U.S. citizen", "US citizenship is required", "U.S. Citizenship required", "Subject to ITAR"]) expect(requiresCitizenship(t), t).toBe(true);
+    for (const t of ["Must be authorized to work in the U.S.", "Authorized to work in the United States without sponsorship", "We are a citizen-first company"]) expect(requiresCitizenship(t), t).toBe(false);
+  });
+  it("applies only when the saved citizen answer is No", () => {
+    expect(isNotCitizen("No. I am a U.S. lawful permanent resident (Green Card holder).")).toBe(true);
+    expect(isNotCitizen("Yes")).toBe(false);
+    expect(isNotCitizen(null)).toBe(false);
+  });
+  it("pickJobs drops citizens-only jobs when skipCitizenOnly is on", () => {
+    const base = { score: 90, jobType: "full_time" as const, w2Only: false, usScope: "us" as const, applicationStatus: null };
+    const ranked = [{ ...base, id: "a", citizenOnly: true }, { ...base, id: "b" }];
+    const opts = { types: ["full_time" as const], skipW2Only: false, usaOnly: false, minScore: 0, limit: 5, supported: () => true };
+    expect(pickJobs(ranked as never, { ...opts, skipCitizenOnly: true })).toEqual(["b"]);
+    expect(pickJobs(ranked as never, opts)).toEqual(["a", "b"]);
+  });
+});
+
+describe("ATS deadlines", () => {
+  it("Breezy, JazzHR and Recruitee get 90s", async () => {
+    const { atsDeadlineMs } = await import("@/lib/apply/pipeline");
+    delete process.env.APPLY_DEADLINE_MS;
+    for (const k of ["breezy", "jazzhr", "recruitee"]) expect(atsDeadlineMs(k)).toBe(90_000);
   });
 });
 

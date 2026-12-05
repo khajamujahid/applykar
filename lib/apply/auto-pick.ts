@@ -31,6 +31,17 @@ export function requiresClearance(text: string): boolean {
   return text.split(/[.\n;]+/).some((s) => CLEARANCE_RE.test(s) && !OPTIONAL_RE.test(s));
 }
 
+/** Postings limited to U.S. citizens. Ordinary "authorized to work in the U.S." wording is not matched. */
+const CITIZEN_ONLY_RE = /u\.?s\.?\s+citizens?\s+only|must be a u\.?s\.?\s+citizen|u\.?s\.?\s+citizenship\s+(is\s+)?required|\bitar\b/i;
+export function requiresCitizenship(text: string): boolean {
+  return CITIZEN_ONLY_RE.test(text);
+}
+
+/** True when the saved U.S. citizen answer is No (he is a Green Card holder), so citizens-only jobs are skipped. */
+export function isNotCitizen(savedAnswer: string | null | undefined): boolean {
+  return /^\s*no\b/i.test(savedAnswer ?? "");
+}
+
 /** True when the saved clearance answer is No / None and the resume mentions no clearance (never guessed, never filled). */
 export function lacksClearance(savedAnswer: string | null | undefined, resumeText: string): boolean {
   return /^\s*(no|none)\b/i.test(savedAnswer ?? "") && !/\bclearance\b|\bts\s*\/\s*sci\b|\btop secret\b/i.test(resumeText);
@@ -70,8 +81,8 @@ export function allowedJobTypes(prefersC2c: boolean): JobType[] {
 
 /** Pure filter over ranked jobs (unit-tested): no existing application, allowed type, guards, score floor. */
 export function pickJobs(
-  ranked: (Pick<ScoredJob, "id" | "score" | "jobType" | "w2Only" | "usScope" | "applicationStatus"> & { title?: string; clearanceRequired?: boolean })[],
-  opts: { types: JobType[]; skipClearance?: boolean; skipW2Only: boolean; usaOnly: boolean; minScore: number; limit: number; supported: (id: string) => boolean },
+  ranked: (Pick<ScoredJob, "id" | "score" | "jobType" | "w2Only" | "usScope" | "applicationStatus"> & { title?: string; clearanceRequired?: boolean; citizenOnly?: boolean })[],
+  opts: { types: JobType[]; skipClearance?: boolean; skipCitizenOnly?: boolean; skipW2Only: boolean; usaOnly: boolean; minScore: number; limit: number; supported: (id: string) => boolean },
 ): string[] {
   const out: string[] = [];
   for (const j of ranked) {
@@ -80,6 +91,7 @@ export function pickJobs(
     if (!opts.types.includes(j.jobType)) continue;
     if (opts.skipW2Only && j.w2Only) continue;
     if (opts.skipClearance && j.clearanceRequired) continue;
+    if (opts.skipCitizenOnly && j.citizenOnly) continue;
     if (opts.usaOnly && j.usScope === "non_us") continue;
     if (j.score < opts.minScore) continue;
     if (j.title !== undefined && !inLane(j.title)) continue;
@@ -145,9 +157,12 @@ export async function autoQueue(options: { dry?: boolean; force?: boolean; limit
     const r = meta.get(j.id);
     return adjustedScore(j.score, r ? (applyTarget(r)?.source ?? null) : null, j.companyName, stats);
   };
-  const skipClearance = lacksClearance((await getAnswers(profileId).catch(() => []) as { key: string; answer: string }[]).find((a) => a.key === "security_clearance")?.answer, profile.resumeText ?? "");
-  const ranked = [...result.jobs].sort((x, y) => rank(y) - rank(x)).map((j) => ({ ...j, w2Only: Boolean(meta.get(j.id)?.w2Only), clearanceRequired: requiresClearance(`${j.title} ${meta.get(j.id)?.description ?? ""}`), usScope: (meta.get(j.id)?.usScope ?? "unknown") as ScoredJob["usScope"] }));
-  const picks = pickJobs(ranked, { types, skipClearance, skipW2Only: profile.skipW2Only, usaOnly: profile.usaOnly, minScore: AUTO_MIN_SCORE, limit: room, supported: (id) => supported.has(id) });
+  const savedAnswers = (await getAnswers(profileId).catch(() => [])) as { key: string; answer: string }[];
+  const savedAnswer = (key: string) => savedAnswers.find((a) => a.key === key)?.answer;
+  const skipClearance = lacksClearance(savedAnswer("security_clearance"), profile.resumeText ?? "");
+  const skipCitizenOnly = isNotCitizen(savedAnswer("us_citizen"));
+  const ranked = [...result.jobs].sort((x, y) => rank(y) - rank(x)).map((j) => ({ ...j, w2Only: Boolean(meta.get(j.id)?.w2Only), clearanceRequired: requiresClearance(`${j.title} ${meta.get(j.id)?.description ?? ""}`), citizenOnly: requiresCitizenship(`${j.title} ${meta.get(j.id)?.description ?? ""}`), usScope: (meta.get(j.id)?.usScope ?? "unknown") as ScoredJob["usScope"] }));
+  const picks = pickJobs(ranked, { types, skipClearance, skipCitizenOnly, skipW2Only: profile.skipW2Only, usaOnly: profile.usaOnly, minScore: AUTO_MIN_SCORE, limit: room, supported: (id) => supported.has(id) });
   const byId = new Map(result.jobs.map((j) => [j.id, j]));
   if (!options.dry) for (const id of picks) await queueApply(profileId, id);
   return { on: true, picked: picks.map((id) => { const j = byId.get(id)!; return { id, title: j.title, companyName: j.companyName, score: j.score, jobType: j.jobType }; }) };

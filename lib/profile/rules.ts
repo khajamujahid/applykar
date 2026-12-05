@@ -146,15 +146,15 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
     const other = opts.find((o) => /^other\b/i.test(o.trim()));
     if (other) return { value: other };
   }
-  // "Which location are you applying for?" with a list of office cities and no Connecticut: he is open to relocate,
-  // so take the closest listed state (nearest to Connecticut first) rather than leave a required dropdown empty.
-  if (opts.length && /(which|what) (job |office |work )?location\b.{0,30}\b(applying|interested|apply)/i.test(q) && !/relocat|remote/i.test(q)) {
-    const ct = opts.find((o) => /connecticut|\bct\b|new haven|hartford/i.test(o));
-    if (ct) return { value: ct };
-    const near = ["NY", "NJ", "MA", "PA", "MD", "DC", "VA", "NC"];
-    const ranked = opts.map((o) => ({ o, i: near.findIndex((st) => new RegExp(`\\b${st}\\b`).test(o)) })).filter((x) => x.i >= 0).sort((a, b) => a.i - b.i);
-    const best = ranked[0]?.o ?? opts.find((o) => US_MARK.test(o) || /,\s*[A-Z]{2}\b/.test(o));
-    if (best) return { value: best };
+  // "Which location are you applying for?" from a list of offices: only his own state/city, then Remote, then United States,
+  // then Other. Never a neighbouring state; with none of those the field is left for him.
+  if (opts.length && /(which|what) (job |office |work )?location\b.{0,30}\b(applying|interested|apply)/i.test(q) && !/relocat/i.test(q)) {
+    const best =
+      opts.find((o) => /connecticut|\bct\b|new haven|hartford/i.test(o)) ??
+      opts.find((o) => /remote/i.test(o)) ??
+      opts.find((o) => /^(united states( of america)?|usa|u\.s\.a?\.?|us)$/i.test(o.trim())) ??
+      opts.find((o) => /^other\b/i.test(o.trim()));
+    return best ? { value: best } : null;
   }
   // Sanctioned-country residency / citizenship screens (Cuba, Iran, North Korea, Syria, Crimea): he is neither.
   if (/\b(citizen|resident|national)\b[^?]{0,60}\b(cuba|iran|north korea|syria|crimea)\b/i.test(q)) {
