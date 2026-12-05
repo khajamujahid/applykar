@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { planForm, savedValue, type FormQuestion } from "@/lib/apply/plan";
+import { isWorkdaySignInFailure, workdaySignInPasswords } from "@/lib/apply/workday-auth";
 import { ruleAnswer } from "@/lib/profile/rules";
 import { matchOption } from "@/lib/profile/answer-catalog";
 import { hasVerificationChallenge, lastChallenge, nonEnglishResult, planWithLlm, verificationMissed, type ApplyRequest, type ApplyResult } from "@/lib/apply/browser";
@@ -892,7 +893,7 @@ export async function applyWorkday(page: Page, request: ApplyRequest): Promise<A
   const createAccount = page.locator("[data-automation-id='createAccountSubmitButton'], [data-automation-id='createAccountLink'], [data-automation-id='SignInWithEmailButton']").first();
   const signInEmail = page.locator("[data-automation-id='email']").first();
   if ((await createAccount.count()) > 0 || (await signInEmail.isVisible().catch(() => false))) {
-    const password = savedValue(request.answers, "ats_password");
+    const { primary: password, fallback } = workdaySignInPasswords(request.answers);
     // Create or sign in even when submit is off; only the final application submit is held back.
     if (!password) {
       const screenshotPath = await shot(page, "workday");
@@ -928,6 +929,14 @@ export async function applyWorkday(page: Page, request: ApplyRequest): Promise<A
         }
       }
       await workdayAuthFields(page, request.applicant?.email ?? "", password);
+    }
+    // If sign-in was rejected, try the fallback password once. New-account creation always uses the primary only.
+    const creatingNow = await page.locator("[data-automation-id='verifyPassword']").first().isVisible().catch(() => false);
+    const errorsAfter = ((await page.locator("[data-automation-id='errorMessage'], [data-automation-id='errorBanner'], [data-automation-id='errorList']").allInnerTexts().catch(() => [])) as string[]).join(" ");
+    const stillAfter = await page.locator("[data-automation-id='password']").first().isVisible().catch(() => false)
+      && !(await page.locator("[data-automation-id='pageFooterNextButton'], [data-automation-id='bottom-navigation-next-button']").first().isVisible().catch(() => false));
+    if (fallback && !creatingNow && (stillAfter || isWorkdaySignInFailure(errorsAfter))) {
+      await workdayAuthFields(page, request.applicant?.email ?? "", fallback);
     }
     if (/verify your (?:email|account)|verification email|resend account verification/i.test(await page.locator("body").innerText())) {
       const started = Date.now();

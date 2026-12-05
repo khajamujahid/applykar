@@ -105,10 +105,10 @@ export const MATCH_ORDER: CatalogEntry[] = MATCH_GROUPS.flatMap((g) => ANSWER_CA
 export const CATALOG_KEYS = new Set(ANSWER_CATALOG.map((e) => e.key));
 
 /** Saved answers that are secrets: never returned to the extension, MCP clients or the AI assistant. */
-export const SECRET_ANSWER_KEYS = new Set(["ats_password"]);
+export const SECRET_ANSWER_KEYS = new Set(["ats_password", "ats_password_fallback"]);
 
 /** Keys that hold secrets or are edited elsewhere (Personal info form); never listed as questions. */
-export const HIDDEN_ANSWER_KEYS = new Set(["ats_password", "full_name", "email", "remote", "job_type"]);
+export const HIDDEN_ANSWER_KEYS = new Set(["ats_password", "ats_password_fallback", "full_name", "email", "remote", "job_type"]);
 
 export function catalogDefaults(): AnswerRecord[] {
   return ANSWER_CATALOG.map(({ key, question, answer }) => ({ key, question, answer }));

@@ -104,6 +104,7 @@ describe("secrets and explicit keys", () => {
   it("never treats the career-site password as shareable", async () => {
     const { SECRET_ANSWER_KEYS } = await import("@/lib/profile/answer-catalog");
     expect(SECRET_ANSWER_KEYS.has("ats_password")).toBe(true);
+    expect(SECRET_ANSWER_KEYS.has("ats_password_fallback")).toBe(true);
   });
   it("maps '(saved answer key)' labels straight to that key", async () => {
     const { matchAnswerKey } = await import("@/lib/profile/answer-catalog");
