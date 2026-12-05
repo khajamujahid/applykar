@@ -16,6 +16,7 @@
     "ingest:mass": "tsx scripts/mass-ingest.ts",
     "discover": "tsx scripts/discover.ts",
     "apply:worker": "tsx scripts/apply-worker.ts",
+    "mac:worker": "tsx scripts/mac-worker.ts",
     "extension:zip": "tsx scripts/pack-extension.ts"
   },
   "dependencies": {

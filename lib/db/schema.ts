@@ -438,6 +438,16 @@ export const applyRuns = pgTable("apply_runs", {
   error: text("error"),
 });
 
+/** Liveness of long-running workers (the Mac worker): GitHub/Vercel defer Workday + SmartRecruiters while one is fresh. */
+export const workerHeartbeats = pgTable("worker_heartbeats", {
+  id: text("id").primaryKey(),
+  kind: text("kind").notNull(),
+  host: text("host"),
+  lastSeen: timestamp("last_seen", { withTimezone: true }).notNull().defaultNow(),
+  claims: uuid("claims").array().notNull().default(sql`'{}'`),
+  info: jsonb("info"),
+});
+
 /** Slim history of jobs that aged out of `jobs` (7 days), kept up to 30 days for the Recent jobs page. */
 export const jobArchive = pgTable(
   "job_archive",

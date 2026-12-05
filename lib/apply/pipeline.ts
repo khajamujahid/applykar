@@ -17,6 +17,7 @@ import { fetchJobDescription } from "@/lib/jobs/details";
 import { applyTarget } from "@/lib/apply/hosts";
 import { CAPTCHA_MISSING, isHumanChallenge, isSiteBlocked } from "@/lib/apply/challenge";
 import { applyContextOptions, stealthPage } from "@/lib/apply/session";
+import { liveClaimsSql, macOnline } from "@/lib/apply/heartbeat";
 import { mailWaiter } from "@/lib/apply/mail-wait";
 import { OWNER_NAME } from "@/lib/profile/defaults";
 import { getAnswers, getProfile, rememberQuestions, saveAutoAnswers } from "@/lib/services/profiles";
@@ -119,7 +120,7 @@ export async function failStuckApplications(): Promise<void> {
     SET status = 'failed', updated_at = now(),
         proof_note = coalesce(nullif(proof_note, ''), 'Timed out while filling the form (the run was cut off before it finished).'),
         events = coalesce(events, '[]'::jsonb) || jsonb_build_array(jsonb_build_object('at', now(), 'kind', 'failed', 'text', 'Timed out while filling the form. Use Retry on this application or open the original job link.'))
-    WHERE status = 'applying' AND updated_at < now() - interval '10 minutes'`);
+    WHERE status = 'applying' AND updated_at < now() - interval '10 minutes' ${liveClaimsSql()}`);
 }
 
 /** What a finished row shows as its note: the flow's own note, else its error, so a failed row is never blank. */
@@ -146,6 +147,8 @@ const SOURCE_URL_RE: Record<string, string> = {
 };
 
 export function excludedSourcesForRuntime(env: NodeJS.ProcessEnv = process.env): string[] {
+  // The Mac worker runs his real Chrome on his home connection: it takes Workday / SmartRecruiters too.
+  if (env.APPLY_RUNTIME === "mac") return [];
   if (env.VERCEL) return [...new Set([...WORKER_ONLY_SOURCES, ...EXTENSION_ONLY_SOURCES])];
   if (env.GITHUB_ACTIONS) return [...EXTENSION_ONLY_SOURCES];
   return [];
@@ -172,6 +175,8 @@ export function excludeSql(excludeSources: string[]) {
  */
 export async function routeExtensionOnly(env: NodeJS.ProcessEnv = process.env): Promise<number> {
   if (!env.VERCEL && !env.GITHUB_ACTIONS) return 0;
+  // A Mac worker is online: leave Workday / SmartRecruiters queued for it instead of sending them to the extension.
+  if (await macOnline()) return 0;
   const sources = [...EXTENSION_ONLY_SOURCES];
   const re = excludedUrlRe(sources)!;
   const note = "Workday / SmartRecruiters block automated browsers on cloud servers. Finish it with the Applykar Chrome extension (Start Queue).";
@@ -662,6 +667,9 @@ export async function appliedToday(): Promise<number> {
   return Number(list[0]?.n ?? 0);
 }
 
+/** Application ids this process is working on right now (the Mac worker reports them in its heartbeat). */
+export const inFlight = new Set<string>();
+
 /** Work the queue for up to `budgetMs` with N parallel tabs in one browser; if jobs remain, hand off to a fresh run. */
 export async function drainQueue(
   launch: () => Promise<Browser>,
@@ -725,7 +733,12 @@ export async function drainQueue(
         return null;
       });
       if (!browser) return;
-      await processApplication(claimed, launch, browser);
+      inFlight.add(claimed.id);
+      try {
+        await processApplication(claimed, launch, browser);
+      } finally {
+        inFlight.delete(claimed.id);
+      }
       processed += 1;
     }
   };
@@ -734,7 +747,7 @@ export async function drainQueue(
   } finally {
     if (browserP) await (await (browserP as Promise<Browser>).catch(() => null))?.close().catch(() => undefined);
   }
-  const runtime = process.env.VERCEL ? "vercel" : process.env.GITHUB_ACTIONS ? "actions" : "local";
+  const runtime = process.env.VERCEL ? "vercel" : process.env.GITHUB_ACTIONS ? "actions" : process.env.APPLY_RUNTIME === "mac" ? "mac" : "local";
   if (processed || requeued || runError) {
     await getDb()
       .insert(applyRuns)
