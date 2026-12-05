@@ -88,7 +88,7 @@ async function tick() {
   await Promise.all(items.map((item) => runOne(item)));
   // Also work the per-job application queue (Apply button / answers saved) as a backup to the in-app run.
   const { drainQueue } = await import("../lib/apply/pipeline");
-  const apps = await drainQueue(() => chromium.launch({ headless: true }) as never, { budgetMs: 10 * 60_000, concurrency });
+  const apps = await drainQueue(() => chromium.launch({ headless: true }) as never, { budgetMs: 10 * 60_000, concurrency, laneJitterMs: [1_500, 3_500] });
   return items.length + apps;
 }
 

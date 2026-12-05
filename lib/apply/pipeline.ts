@@ -236,7 +236,7 @@ async function resumeForApplication(app: { id: string; profileId: string; jobId:
   return null;
 }
 
-/** Skip images, media, fonts and trackers while filling forms (captcha providers are never blocked). */
+/** Skip ad/analytics trackers while filling forms; images, media and fonts load normally. */
 export async function trimPage(page: import("playwright-core").Page) {
   // A missing control should cost seconds, not Playwright's 30s default per action.
   page.setDefaultTimeout(6_000);
@@ -244,7 +244,6 @@ export async function trimPage(page: import("playwright-core").Page) {
     const req = route.request();
     const url = req.url();
     if (/hcaptcha|recaptcha|turnstile|challenges\.cloudflare/i.test(url)) return route.continue();
-    if (["image", "media", "font"].includes(req.resourceType())) return route.abort();
     if (/google-analytics|googletagmanager|doubleclick|facebook\.net|hotjar|segment\.(io|com)|fullstory|clarity\.ms|linkedin\.com\/px|bat\.bing|intercom|drift\.com|optimizely|newrelic|nr-data/i.test(url)) return route.abort();
     return route.continue();
   });
@@ -477,7 +476,7 @@ export async function appliedToday(): Promise<number> {
 /** Work the queue for up to `budgetMs` with N parallel tabs in one browser; if jobs remain, hand off to a fresh run. */
 export async function drainQueue(
   launch: () => Promise<Browser>,
-  options: { ids?: string[]; budgetMs?: number; origin?: string; concurrency?: number } = {},
+  options: { ids?: string[]; budgetMs?: number; origin?: string; concurrency?: number; laneJitterMs?: [number, number] } = {},
 ): Promise<number> {
   const started = Date.now();
   const budget = options.budgetMs ?? 230_000;
@@ -506,6 +505,10 @@ export async function drainQueue(
     })());
   const lane = async () => {
     while (Date.now() - started < budget && !browserBroken) {
+      if (options.laneJitterMs) {
+        const [lo, hi] = options.laneJitterMs;
+        await new Promise((resolve) => setTimeout(resolve, lo + Math.random() * (hi - lo)));
+      }
       let claimed: { id: string; profileId: string; jobId: string } | undefined;
       if (ids) {
         const nextId = ids.shift();
