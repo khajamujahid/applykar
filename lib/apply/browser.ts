@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Frame, Page } from "playwright";
 import type { AnswerRecord } from "@/lib/domain";
-import { DECLINE_RE, matchOption } from "@/lib/profile/answer-catalog";
+import { DECLINE_RE, matchOption, workAuthOption } from "@/lib/profile/answer-catalog";
 import { planForm, type Applicant, type ApplyPlan, type AutoAnswerer, type FormQuestion } from "@/lib/apply/plan";
 import { fillMissingWithLlm, type LlmAnswerer, type LlmDraft } from "@/lib/profile/llm-answer";
 import { uploadResume, uploadResumeForCertifications } from "@/lib/apply/resume-upload";
@@ -292,6 +292,8 @@ export function pickComboOption(value: string, texts: string[], label = ""): num
   const keep = texts.map((t, i) => ({ t, i })).filter(({ t }) => t && (/phone|country|dial|code/i.test(label) || !PHONE_CODE_OPTION.test(t)));
   if (!keep.length || keep.length > 25) return -1;
   const list = keep.map((k) => k.t);
+  const auth = workAuthOption(value, label, list);
+  if (auth) return keep[list.indexOf(auth)]!.i;
   const pick = matchOption(value, list);
   if (pick && list.includes(pick) && !(/^no\b/i.test(value.trim()) && !/^no\b/i.test(pick) && !NONE_OPTION.test(pick))) return keep[list.indexOf(pick)]!.i;
   if (/^no\.?$/i.test(value.trim())) {
@@ -336,7 +338,7 @@ export async function fillControl(page: Page, id: string, value: string, label?:
   if (tag === "select") {
     const options = await control.evaluate((node: Element) => [...(node as HTMLSelectElement).options].map((o) => o.text.trim()).filter(Boolean)).catch(() => [] as string[]);
     const real = options.filter((o) => !/^[\s\-–—]*(select|choose|please select)\b/i.test(o) && !/^[\s\-–—]+$/.test(o));
-    const pick = real.length ? matchOption(value, real) : null;
+    const pick = real.length ? (workAuthOption(value, label ?? "", real) ?? matchOption(value, real)) : null;
     if (process.env.APPLY_DEBUG) console.log(`  select ${id} options=${options.length} real=${real.length} pick=${pick}`);
     if (pick && (await control.selectOption({ label: pick }, { timeout: 2_000 }).then(() => true).catch(() => false))) {
       const toggle = control.locator("xpath=ancestor::*[.//button[@aria-haspopup='listbox']][1]//button[@aria-haspopup='listbox']").first();
@@ -387,7 +389,9 @@ export async function fillControl(page: Page, id: string, value: string, label?:
       await options.nth(at).click({ timeout: 3_000 }).catch(() => undefined);
       return;
     }
-    if (!isInput) {
+    // Read-only pickers (Workable) can't be typed into: Enter would pick whatever is highlighted. Close it instead.
+    const readOnly = isInput && (await control.evaluate((node: Element) => (node as HTMLInputElement).readOnly).catch(() => false));
+    if (!isInput || readOnly) {
       // Custom div/button dropdown with no matching option: close it, never pick something else.
       await page.keyboard.press("Escape").catch(() => undefined);
       return;

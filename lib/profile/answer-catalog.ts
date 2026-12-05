@@ -176,6 +176,22 @@ export function matchAnswerKey(label: string, answers: AnswerRecord[] = []): str
 
 export const DECLINE_RE = /prefer not|decline|don['’]?t wish|do not wish|not wish to|choose not|not to (say|answer|disclose|self|declare)|do not want|don['’]?t want|rather not|not disclose|wish to declare/i;
 
+/**
+ * Long work-authorization options ("I am authorized to work for any employer in the US (No sponsorship required…)")
+ * for a plain Yes/No answer. Only maps when the question is clearly about sponsorship or work authorization and
+ * exactly one option says "authorized, no sponsorship"; otherwise null (never guess).
+ */
+export function workAuthOption(value: string, label: string, options: string[]): string | null {
+  const v = value.trim().toLowerCase().replace(/[.!]$/, "");
+  if (v !== "yes" && v !== "no") return null;
+  const sponsorQ = /sponsor/i.test(label);
+  const authQ = !sponsorQ && /(legally )?(authori[sz]ed|eligible|permitted) to work/i.test(label);
+  // Sponsorship "No" and work-authorization "Yes" both mean: authorized, no sponsorship needed.
+  if (!((sponsorQ && v === "no") || (authQ && v === "yes"))) return null;
+  const good = options.filter((o) => /(no|not|without|never)\b[^.]{0,30}\bsponsorship\b|sponsorship (is )?not (required|needed)|authori[sz]ed to work for any (u\.?s\.? )?employer|(u\.?s\.? )?citizen|permanent resident|green card/i.test(o) && !/(will|would|do|currently) (now )?(require|need)\b[^.]{0,25}sponsorship(?! (is )?not)|not authori[sz]ed|new visa|in the future\)?$/i.test(o.replace(/\(no sponsorship required now or in the future\)/i, "")));
+  return good.length === 1 ? good[0]! : null;
+}
+
 /** Pick the form option that corresponds to a saved answer (exact, yes/no, decline-to-answer, alternatives, containment). */
 export function matchOption(value: string, options: string[]): string | null {
   const opts = options.map((o) => o.trim()).filter(Boolean);
