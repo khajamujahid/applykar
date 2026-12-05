@@ -10,15 +10,15 @@
 import { inArray, sql } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import { jobs } from "@/lib/db/schema";
-import type { JobType, ScoredJob } from "@/lib/domain";
+import type { JobSource, JobType, ScoredJob } from "@/lib/domain";
 import { applyTarget } from "@/lib/apply/hosts";
 import { searchJobs } from "@/lib/services/jobs";
 import { getAnswers, getProfile } from "@/lib/services/profiles";
 import { EXTENSION_ONLY_SOURCES, fullDescription, getSettings, queueApply } from "@/lib/apply/pipeline";
 
 /** Roles in his lane (software / data / AI engineering). Titles outside it are never auto-applied. */
-const LANE = /\b(software|developer|engineer|engineering|full[- ]?stack|back[- ]?end|front[- ]?end|data|python|sql|machine learning|ml|ai|scientist|analyst|platform|cloud|devops|sre|etl)\b/i;
-const OUT_OF_LANE = /\b(sales|account (executive|manager)|marketing|controller|accountant|recruit(er|ing)|nurse|mechanical|electrical|civil|hardware|manufacturing|field service|technician|financial|finance|legal|counsel|hr\b|customer success|support specialist|product designer|copywriter)\b/i;
+const LANE = /\b(software|developer|full[- ]?stack|back[- ]?end|front[- ]?end|python|machine learning|ml|ai|mlops|llm|gen ?ai|data (engineer|engineering|scientist|science|platform|infrastructure)|analytics engineer|platform engineer(ing)?|cloud (engineer|platform|devops|infrastructure)|devops|sre|site reliability|forward[- ]deployed|etl|integration engineer|applications? engineer|api)\b/i;
+const OUT_OF_LANE = /\b(sales|account (executive|manager)|marketing|controller|accountant|recruit(er|ing)|nurse|mechanical|electrical|civil|hardware|manufacturing|field service|technician|financial|finance|legal|counsel|hr\b|customer success|support specialist|product designer|copywriter|(project|program|product) manager|journalist|reporter|writer|strategist|growth|billing|logistics|supply chain|material flow|body shop|smart factory|physical design|soc\b|asic|rtl\b|fpga|silicon|power engineer|network engineer|ot security|security operations|salesforce|business analyst|solutions analyst|incident response|data center|ground systems|military|aircraft|analyst relations|people analyst|revenue analyst|grc)\b/i;
 export function inLane(title: string): boolean {
   return LANE.test(title) && !OUT_OF_LANE.test(title);
 }
@@ -158,7 +158,7 @@ export async function loadOutcomeStats(profileId: string): Promise<OutcomeStats>
  * Queue the next batch for background auto-apply. Returns what it picked (dry: picks without queueing).
  * Does nothing unless Background auto-apply is ON (or `force` for a dry run).
  */
-export async function autoQueue(options: { dry?: boolean; force?: boolean; limit?: number } = {}): Promise<{ on: boolean; picked: { id: string; title: string; companyName: string; score: number; jobType: string }[]; reason?: string }> {
+export async function autoQueue(options: { dry?: boolean; force?: boolean; limit?: number; /** Only these ATSs (e.g. a test cohort). */ sources?: string[] } = {}): Promise<{ on: boolean; picked: { id: string; title: string; companyName: string; score: number; jobType: string }[]; reason?: string }> {
   const settings = await getSettings();
   if (!settings?.autoApply && !options.force) return { on: false, picked: [], reason: "Background auto-apply is off" };
   const profileId = settings?.activeProfileId;
@@ -171,16 +171,17 @@ export async function autoQueue(options: { dry?: boolean; force?: boolean; limit
   const room = Math.max(0, Math.min(options.limit ?? settings?.batchSize ?? 20, (settings?.dailyLimit ?? 50) - startedToday) - inFlight);
   if (!room) return { on: true, picked: [], reason: inFlight ? "Previous batch still running" : "Daily limit reached" };
   const types = allowedJobTypes(profile.prefersC2c);
-  const filters = { jobTypes: types, postedWithinDays: settings?.sevenDaysOnly === false ? undefined : 7, limit: 200 };
+  const filters = { jobTypes: types, postedWithinDays: settings?.sevenDaysOnly === false ? undefined : 7, limit: 200, ...(options.sources ? { sources: options.sources as JobSource[] } : {}) };
   // Recommended (title-relevant, ranked). Outside a Next.js request (worker / plain Node) its data cache is missing,
   // so fall back to Newest, which scores the same way without the cache; the lane check below keeps titles relevant.
-  const result = await searchJobs(profileId, { ...filters, tab: "recommended" }).catch(() => searchJobs(profileId, { ...filters, tab: "newest" }));
+  // Newest scores only what it fetches, so it looks much deeper (200 newest left ~1 pickable job after the guards).
+  const result = await searchJobs(profileId, { ...filters, tab: "recommended" }).catch(() => searchJobs(profileId, { ...filters, limit: 2000, tab: "newest" }));
   const ids = result.jobs.map((j) => j.id);
   const rows = ids.length ? await getDb().select({ id: jobs.id, source: jobs.source, externalId: jobs.externalId, applyUrl: jobs.applyUrl, w2Only: jobs.w2Only, usScope: jobs.usScope, description: jobs.descriptionText }).from(jobs).where(inArray(jobs.id, ids)) : [];
   // Workday / SmartRecruiters block cloud IPs: on Vercel / GitHub Actions they're left for the extension's Queue Mode.
   const cloud = Boolean(process.env.VERCEL || process.env.GITHUB_ACTIONS);
   const extensionOnly = new Set<string>(EXTENSION_ONLY_SOURCES);
-  const supported = new Set(rows.filter((r) => { const t = applyTarget(r); return t && !(cloud && extensionOnly.has(t.source)); }).map((r) => r.id));
+  const supported = new Set(rows.filter((r) => { const t = applyTarget(r); return t && !(cloud && extensionOnly.has(t.source)) && (!options.sources || options.sources.includes(t.source)); }).map((r) => r.id));
   const meta = new Map(rows.map((r) => [r.id, r]));
   // Captcha-light sites first: rank by the score adjusted with what past runs learned about each ATS and company.
   const stats = await loadOutcomeStats(profileId).catch(() => ({ ats: {}, company: {} }) as OutcomeStats);
@@ -196,10 +197,16 @@ export async function autoQueue(options: { dry?: boolean; force?: boolean; limit
   const candidates = pickJobs(ranked, { types, skipClearance, skipCitizenOnly, skipW2Only: profile.skipW2Only, usaOnly: profile.usaOnly, minScore: AUTO_MIN_SCORE, limit: room * 3, supported: (id) => supported.has(id) });
   // Full-description check before queueing (the excerpt misses most clearance / citizenship / closed wording).
   const picks: string[] = [];
+  const seen = new Set<string>();
   for (const id of candidates) {
     if (picks.length >= room) break;
     const text = await fullDescription(id).catch(() => meta.get(id)?.description ?? "");
     if (descriptionBlocker(`${byIdTitle(result.jobs, id)} ${text}`, { skipClearance, skipCitizenOnly })) continue;
+    // The same title at the same company (multi-location duplicates) is applied to once.
+    const j = result.jobs.find((x) => x.id === id);
+    const dupKey = j ? `${j.companyName}|${j.title}`.toLowerCase() : id;
+    if (seen.has(dupKey)) continue;
+    seen.add(dupKey);
     picks.push(id);
   }
   const byId = new Map(result.jobs.map((j) => [j.id, j]));

@@ -223,3 +223,13 @@ describe("Workday step engine (pure)", () => {
     expect(WD.decide({ confirm: true }).action).toBe("confirm");
   });
 });
+
+describe("array params", () => {
+  it("passes source / id lists as one array parameter (not a row)", async () => {
+    const { PgDialect } = await import("drizzle-orm/pg-core");
+    const { excludeSql } = await import("@/lib/apply/pipeline");
+    const q = new PgDialect().sqlToQuery(excludeSql(["workday", "smartrecruiters"]));
+    expect(q.sql).toContain("ANY($1::text[])");
+    expect(q.params[0]).toEqual(["workday", "smartrecruiters"]);
+  });
+});

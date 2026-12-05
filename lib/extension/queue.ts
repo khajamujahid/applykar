@@ -51,7 +51,7 @@ export async function extensionQueue(profileIds: string[], limit = 50, days = 30
     FROM applications a
     JOIN jobs j ON j.id = a.job_id
     LEFT JOIN job_details d ON d.job_id = j.id
-    WHERE a.profile_id = ANY(${profileIds}::uuid[])
+    WHERE a.profile_id = ANY(${sql.param(profileIds)}::uuid[])
       AND a.status IN ('needs_info', 'skipped', 'failed')
       AND a.updated_at >= now() - (${days}::int * interval '1 day')
     ORDER BY a.updated_at DESC

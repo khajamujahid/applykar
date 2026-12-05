@@ -158,12 +158,12 @@ export function excludedUrlRe(excludeSources: string[]): string | null {
 }
 
 /** SQL filter on applications (alias-free) that drops jobs from the excluded ATSs, by job source or apply URL host. */
-function excludeSql(excludeSources: string[]) {
+export function excludeSql(excludeSources: string[]) {
   if (!excludeSources.length) return sql``;
   const re = excludedUrlRe(excludeSources);
   return re
-    ? sql`AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = applications.job_id AND (j.source = ANY(${excludeSources}::text[]) OR j.apply_url ~* ${re}))`
-    : sql`AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = applications.job_id AND j.source = ANY(${excludeSources}::text[]))`;
+    ? sql`AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = applications.job_id AND (j.source::text = ANY(${sql.param(excludeSources)}::text[]) OR j.apply_url ~* ${re}))`
+    : sql`AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = applications.job_id AND j.source::text = ANY(${sql.param(excludeSources)}::text[]))`;
 }
 
 /**
@@ -180,7 +180,7 @@ export async function routeExtensionOnly(env: NodeJS.ProcessEnv = process.env): 
       missing = ARRAY[${EXTENSION_MISSING}::text],
       proof_note = ${note},
       events = coalesce(events, '[]'::jsonb) || jsonb_build_array(jsonb_build_object('at', now(), 'kind', 'extension_queue', 'text', ${note}::text))
-    WHERE status = 'queued' AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = applications.job_id AND (j.source = ANY(${sources}::text[]) OR j.apply_url ~* ${re}))
+    WHERE status = 'queued' AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = applications.job_id AND (j.source::text = ANY(${sql.param(sources)}::text[]) OR j.apply_url ~* ${re}))
     RETURNING id`);
   const rows = ("rows" in result ? result.rows : result) as unknown[];
   return rows.length;
@@ -657,7 +657,7 @@ export async function drainQueue(
   const secret = process.env.WORKER_SECRET || process.env.CRON_SECRET;
   if (allIds) {
     // A targeted batch hands the rest of its own ids to a fresh run (never tops the queue up with other jobs).
-    const left = allIds.length ? await getDb().execute(sql`SELECT id FROM applications WHERE status = 'queued' AND id = ANY(${allIds}::uuid[]) ${excludeSql(exclude)}`) : { rows: [] };
+    const left = allIds.length ? await getDb().execute(sql`SELECT id FROM applications WHERE status = 'queued' AND id = ANY(${sql.param(allIds)}::uuid[]) ${excludeSql(exclude)}`) : { rows: [] };
     const leftIds = (("rows" in left ? left.rows : left) as { id: string }[]).map((r) => r.id);
     if (leftIds.length && secret && options.origin) {
       await fetch(`${options.origin}/api/apply/run`, { method: "POST", headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" }, body: JSON.stringify({ ids: leftIds }), signal: AbortSignal.timeout(5_000) }).catch(() => undefined);
