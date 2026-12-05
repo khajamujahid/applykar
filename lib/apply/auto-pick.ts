@@ -25,8 +25,10 @@ export function inLane(title: string): boolean {
 
 /** Postings that explicitly require a clearance: TS/SCI, Top Secret, Secret clearance, DoD clearance, active clearance, ITAR. */
 const CLEARANCE_RE = /\bts\s*\/\s*sci\b|\btop[- ]secret\b|\bsecret (security )?clearance\b|\b(dod|department of defense)\b[^.\n]{0,30}\bclearance\b|\b(active|current|valid|existing)\b[^.\n]{0,25}\b(security )?clearance\b|\bclearance (is )?required\b|\b(must|should) (have|hold|possess|obtain)\b[^.\n]{0,30}\bclearance\b|\bitar\b/i;
+const OPTIONAL_RE = /\b(preferred|a plus|nice to have|desirable|desired|bonus|not required|no clearance|clearance not|ability to obtain)\b/i;
 export function requiresClearance(text: string): boolean {
-  return CLEARANCE_RE.test(text);
+  // A sentence that only prefers a clearance ("Active Secret clearance preferred") is not a requirement.
+  return text.split(/[.\n;]+/).some((s) => CLEARANCE_RE.test(s) && !OPTIONAL_RE.test(s));
 }
 
 /** True when the saved clearance answer is No / None and the resume mentions no clearance (never guessed, never filled). */

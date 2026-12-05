@@ -116,7 +116,8 @@ describe("certification file upload", () => {
 
 describe("clearance skip", () => {
   it("detects explicit clearance requirements", () => {
-    for (const t of ["Must hold an active TS/SCI clearance", "Top Secret clearance required", "Active Secret clearance", "DoD clearance preferred", "Subject to ITAR restrictions", "must have a security clearance"]) expect(requiresClearance(t), t).toBe(true);
+    for (const t of ["Must hold an active TS/SCI clearance", "Top Secret clearance required", "Active Secret clearance", "Subject to ITAR restrictions", "must have a security clearance"]) expect(requiresClearance(t), t).toBe(true);
+    expect(requiresClearance("Active Secret clearance preferred. US Citizens only.")).toBe(false);
     expect(requiresClearance("We build secret sauce for pizza and clear the backlog")).toBe(false);
     expect(requiresClearance("Senior Backend Engineer, Python and AWS")).toBe(false);
   });
