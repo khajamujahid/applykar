@@ -2,7 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { applyTarget } from "@/lib/apply/hosts";
 import { latestTailored } from "@/lib/apply/pipeline";
 import { getDb } from "@/lib/db/client";
-import { applications, jobs } from "@/lib/db/schema";
+import { applications, jobs, profiles } from "@/lib/db/schema";
 import { SECRET_ANSWER_KEYS } from "@/lib/profile/answer-catalog";
 import { getAnswers } from "@/lib/services/profiles";
 import { getApplied } from "@/lib/services/applied";
@@ -62,25 +62,39 @@ export async function finishPacket(applicationId: string) {
     answers: app.answers.filter((a) => a.question && a.answer && !SECRET_Q.test(a.question)),
     profileAnswers,
     missing: app.missing,
-    resume: tailored?.pdf ? { available: true, filename: `${name.replace(/\s+/g, "_")}_Resume.pdf` } : { available: false, filename: null },
+    resume: tailored?.pdf
+      ? { available: true, tailored: true, filename: `${name.replace(/\s+/g, "_")}_Resume.pdf` }
+      : await originalResume(base.profileId).then((o) => (o ? { available: true, tailored: false, filename: o.filename } : { available: false, tailored: false, filename: null })),
     coverLetter: app.answers.find((a) => /^cover letter$/i.test(a.question) && a.answer?.trim())?.answer ?? coverLetterText({ name, title: app.title, company: app.companyName, skillOverlap }),
   };
 }
 
+/** The uploaded original resume (read only, never changed) when it is a PDF; used only when tailoring did not produce one. */
+async function originalResume(profileId: string): Promise<{ pdf: Buffer; filename: string } | null> {
+  const row = (await getDb().select({ file: profiles.resumeFile, name: profiles.resumeFilename }).from(profiles).where(eq(profiles.id, profileId)).limit(1))[0];
+  if (!row?.file?.length) return null;
+  const pdf = Buffer.from(row.file);
+  if (pdf.subarray(0, 5).toString() !== "%PDF-") return null;
+  return { pdf, filename: (row.name || "Resume.pdf").replace(/[^A-Za-z0-9_.-]+/g, "_") };
+}
+
 export async function resumePdfFor(applicationId: string): Promise<{ pdf: Buffer; filename: string } | null> {
   const tailored = await latestTailored(applicationId);
-  if (!tailored?.pdf) return null;
+  if (!tailored?.pdf) {
+    const base = await jobFor(applicationId);
+    return base ? originalResume(base.profileId) : null;
+  }
   const p = (tailored.data as { personalInformation?: { firstName?: string; lastName?: string } }).personalInformation;
   const name = [p?.firstName, p?.lastName].filter(Boolean).join("_") || "Resume";
   return { pdf: Buffer.from(tailored.pdf), filename: `${name.replace(/[^A-Za-z0-9_.-]+/g, "_")}_Resume.pdf` };
 }
 
 /** Owner confirms (or the extension saw the confirmation page) that the form was submitted. */
-export async function markAppliedByHand(applicationId: string, how: string) {
+export async function markAppliedByHand(applicationId: string, how: string, auto = false) {
   const base = await jobFor(applicationId);
   if (!base) return false;
-  await updateApplicationStatus(base.profileId, applicationId, "applied", { note: `Submitted by you (${how}).` });
-  const event = { at: new Date().toISOString(), kind: "applied_by_hand", text: `Marked applied: you submitted it after Applykar filled the form (${how}).` };
+  await updateApplicationStatus(base.profileId, applicationId, "applied", { note: auto ? `Submitted by Applykar Tailor & Fill (${how}).` : `Submitted by you (${how}).` });
+  const event = { at: new Date().toISOString(), kind: "applied_by_hand", text: auto ? `Marked applied: Applykar pressed Submit after filling the form and the confirmation page appeared (${how}).` : `Marked applied: you submitted it after Applykar filled the form (${how}).` };
   await getDb()
     .update(applications)
     .set({ missing: [], events: sql`${applications.events} || ${JSON.stringify([event])}::jsonb` })

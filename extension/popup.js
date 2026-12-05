@@ -47,6 +47,21 @@ async function load() {
   }
 }
 
+const auto = document.getElementById("auto");
+const tfNote = document.getElementById("tfNote");
+chrome.storage.local.get(["autoSubmit"], (s) => { auto.checked = !s || s.autoSubmit !== false; });
+auto.addEventListener("change", () => chrome.storage.local.set({ autoSubmit: auto.checked }));
+document.getElementById("tf").addEventListener("click", async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab || tab.id == null || !/^https?:/.test(tab.url || "")) {
+    tfNote.textContent = "Open a job or application page first.";
+    return;
+  }
+  chrome.runtime.sendMessage({ type: "tf-start", tabId: tab.id });
+  tfNote.textContent = "Started. Watch the banner on the page.";
+  setTimeout(() => window.close(), 700);
+});
+
 document.getElementById("save").addEventListener("click", async () => {
   pairError.hidden = true;
   await chrome.storage.local.set({ baseUrl: baseUrl.value.trim(), token: token.value.trim() });

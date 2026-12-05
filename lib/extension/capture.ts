@@ -1,5 +1,5 @@
 import { isSafeUrlSyntax } from "@/lib/url-safety";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { dedupeKey } from "@/lib/dedupe";
 import { enrichJob } from "@/lib/enrich/rules";
 import { serverApplySource } from "@/lib/extension/policy";
@@ -16,7 +16,12 @@ export type CapturedJobInput = {
   description?: string | null;
 };
 
-export async function captureJob(profileId: string, input: CapturedJobInput) {
+export type CaptureOptions = {
+  /** Queue the job on the apply worker when its ATS is supported (default true). Tailor & Fill passes false: the browser submits it. */
+  queue?: boolean;
+};
+
+export async function captureJob(profileId: string, input: CapturedJobInput, options: CaptureOptions = {}) {
   const title = input.title.trim();
   const companyName = input.company.trim();
   const url = input.url.trim();
@@ -78,7 +83,8 @@ export async function captureJob(profileId: string, input: CapturedJobInput) {
       set: {
         title,
         companyName,
-        descriptionText: description,
+        // Re-capturing from a thinner page (an apply form with no posting text) must not wipe a longer saved description.
+        descriptionText: sql`CASE WHEN length(excluded.description_text) >= length(coalesce(${jobs.descriptionText}, '')) THEN excluded.description_text ELSE ${jobs.descriptionText} END`,
         locationRaw: location,
         applyUrl: url,
         lastSeenAt: new Date(),
@@ -88,6 +94,8 @@ export async function captureJob(profileId: string, input: CapturedJobInput) {
     .returning();
   const job = jobRows[0];
   if (!job) throw new Error("Could not save the job");
+
+  if (options.queue === false) return { jobId: job.id, queued: false, message: "Saved." };
 
   if (!engine) {
     return {

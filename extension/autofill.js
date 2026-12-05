@@ -170,6 +170,12 @@
       return null;
     };
     this.cover = packet.coverLetter || "";
+    /** Teach the matcher an answer for a form question (used for the AI answers fetched after the first pass). */
+    this.add = function (question, answer) {
+      var q = norm(question);
+      if (!q || answer == null || String(answer) === "") return;
+      entries.push({ q: q, a: String(answer), p: 3, raw: question });
+    };
   }
 
   function nativeSet(el, value) {
@@ -375,6 +381,66 @@
     return { filled: filled, blank: blank.filter(Boolean).filter(function (v, i, a) { return a.indexOf(v) === i; }) };
   }
 
+  function isRequiredControl(el, rawLabel) {
+    if (el.required || el.getAttribute("aria-required") === "true") return true;
+    return /\*|\(required\)|\brequired\b/i.test(rawLabel || "");
+  }
+
+  function questionOf(el) {
+    if ((el.type || "").toLowerCase() === "radio") return groupQuestion(el) || labelsFor(el)[0] || "";
+    return labelsFor(el)[0] || "";
+  }
+
+  function optionLabel(o) { return (o.text || "").replace(/\s+/g, " ").trim(); }
+
+  /** Visible, still-empty questions that no saved answer covers: { label, options, kind, required, els }. Reads the page only. */
+  function collectUnanswered(m) {
+    var out = [], seenRadio = {}, seen = {};
+    var controls = Array.prototype.slice.call(document.querySelectorAll("input, textarea, select, [role='combobox']"));
+    controls.forEach(function (el) {
+      var type = (el.type || "").toLowerCase();
+      if (["hidden", "submit", "image", "reset", "password", "file", "checkbox", "email", "tel", "button"].indexOf(type) >= 0) return;
+      if (el.disabled || el.readOnly) return;
+      if (/g-recaptcha-response|h-captcha-response|cf-turnstile/i.test(el.name + " " + el.id + " " + (el.className || ""))) return;
+      if (el.closest("[class*='captcha' i], [id*='captcha' i], .g-recaptcha, .h-captcha, .cf-turnstile, iframe, #applykar-root")) return;
+      if (type !== "radio" && !visible(el)) return;
+      var tiers = labelTiers(el);
+      var texts = tiers.reduce(function (a, t) { return a.concat(t); }, []);
+      if (SKIP_LABEL.test(texts.join(" "))) return;
+      if (type === "radio") {
+        var key = el.name || groupQuestion(el);
+        if (!key || seenRadio[key]) return;
+        seenRadio[key] = 1;
+        var group = el.name ? Array.prototype.slice.call(document.querySelectorAll('input[type=radio][name="' + CSS.escape(el.name) + '"]')) : [el];
+        if (group.some(function (r) { return r.checked; }) || !group.some(visible)) return;
+        var q = groupQuestion(el);
+        if (!q || SKIP_LABEL.test(q)) return;
+        if (m.find([[q], labelTiers(el).slice(-1)[0] || []]) != null) return;
+        var opts = group.map(function (r) { return labelsFor(r).slice(0, 2).join(" ") || r.value; }).filter(Boolean);
+        if (seen[q]) return;
+        seen[q] = 1;
+        out.push({ label: q.slice(0, 300), options: opts, kind: "choice", required: group.some(function (r) { return isRequiredControl(r, q); }), els: group });
+        return;
+      }
+      var label = texts[0] || "";
+      if (!label || seen[label]) return;
+      var options = [];
+      if (el.tagName === "SELECT") {
+        var sel = el.selectedIndex > 0 && el.value ? el.options[el.selectedIndex] : null;
+        if (sel && !/select|choose|^--/i.test(sel.text)) return;
+        options = Array.prototype.filter.call(el.options, function (o) { return o.value !== "" && !/^(select|choose|please|--)/i.test(optionLabel(o)); }).map(optionLabel);
+        if (!options.length) return;
+      } else {
+        if (el.value && el.getAttribute("role") !== "combobox") return;
+        if (el.getAttribute("role") === "combobox" || el.getAttribute("aria-haspopup") === "listbox") return;
+      }
+      if (m.find(tiers) != null) return;
+      seen[label] = 1;
+      out.push({ label: label.slice(0, 300), options: options, kind: options.length ? "choice" : "text", required: isRequiredControl(el, label), els: [el] });
+    });
+    return out;
+  }
+
   var CONFIRM_RE = /thank you for (applying|your (application|interest))|application (has been )?(successfully )?(submitted|received|sent)|we('ve| have) received your application|successfully (submitted|applied)|your application (was|has been) (submitted|received)/i;
   function looksSubmitted() {
     var text = (document.body && document.body.innerText) || "";
@@ -383,5 +449,5 @@
     return fields.length === 0;
   }
 
-  globalThis.ApplykarFill = { Matcher: Matcher, pass: pass, b64ToFile: b64ToFile, looksSubmitted: looksSubmitted, norm: norm, similarity: similarity };
+  globalThis.ApplykarFill = { Matcher: Matcher, pass: pass, b64ToFile: b64ToFile, looksSubmitted: looksSubmitted, norm: norm, similarity: similarity, collectUnanswered: collectUnanswered, isRequiredControl: isRequiredControl, questionOf: questionOf, visible: visible, textOf: textOf };
 })();

@@ -8,7 +8,9 @@ const STEPS = [
   "Turn on Developer mode (top right).",
   "Click Load unpacked and pick the unzipped folder.",
   "Open Applykar once in the same Chrome. It pairs by itself.",
-  "Applications > Ready to finish > Finish application. The form opens already filled. You tick the captcha and press Submit.",
+  "Open any job posting or application page, click the Applykar icon, then Tailor & Fill. It reads the job, tailors your resume, opens the form, fills it and presses Submit when everything required is complete.",
+  "If there is a captcha, you tick it. The extension never touches it; it presses Submit right after you finish it.",
+  "Updating from an older version: remove the old Applykar on chrome://extensions first, then Load unpacked with the new folder.",
 ];
 
 export default function ExtensionPage() {
@@ -16,7 +18,7 @@ export default function ExtensionPage() {
     <div className="scroll-thin h-full overflow-y-auto bg-white">
       <div className="mx-auto max-w-[720px] px-6 py-8">
         <h1 className="text-[24px] font-semibold tracking-tight">Install the Applykar extension</h1>
-        <p className="mt-2 text-[13.5px] text-[#3f3e55]">It fills the employer form from your saved answers and tailored resume. It never solves a captcha and never presses Submit. Chrome, Edge or Brave on a computer.</p>
+        <p className="mt-2 text-[13.5px] text-[#3f3e55]">Tailor & Fill version 0.4.0. It tailors your resume to the job, fills the employer form from your saved answers, and presses Submit when the form is complete (turn this off in the popup). It never solves or clicks a captcha, and it waits for you whenever a required answer is missing. Chrome, Edge or Brave on a computer.</p>
         <a href="/applykar-extension.zip" download className="mt-4 inline-flex h-10 items-center gap-2 rounded-lg bg-[#2f2496] px-4 text-[13.5px] font-medium text-white hover:bg-[#251c78]">
           <Download className="size-4" /> Download applykar-extension.zip
         </a>
