@@ -25,6 +25,9 @@ process.env.MAIL_WAIT_MS ||= "3000";
 process.env.MAIL_WAIT_ATTEMPTS ||= "30";
 process.env.VERIFY_POLL_MS ||= "3000";
 process.env.APPLY_TYPE_DELAY_MS ??= "30-70";
+// Readable per-job steps in pm2 logs, plus a screenshot of where each job ended.
+process.env.APPLY_LOG_STEPS ||= "1";
+process.env.APPLY_SHOTS_DIR ||= `${os.homedir()}/applykar-worker/logs/shots`;
 
 const REQUIRED = ["DATABASE_URL", "APP_ENCRYPTION_KEY"] as const;
 const workerId = `mac:${process.env.MAC_WORKER_ID || os.hostname()}`;
@@ -78,7 +81,7 @@ async function trackReplies() {
     body: JSON.stringify({ track: true }),
     signal: AbortSignal.timeout(60_000),
   }).catch(() => null);
-  log("mail_track", { status: r?.status ?? null });
+  if (r?.status !== 200) log("mail_track", { status: r?.status ?? null });
 }
 
 async function run(once: boolean) {
@@ -96,7 +99,7 @@ async function run(once: boolean) {
   const { sql } = await import("drizzle-orm");
   const chrome = macBrowser(chromium as never);
   const info = () => ({ pid: process.pid, concurrency: Number(process.env.APPLY_CONCURRENCY), version: 1 });
-  const heartbeat = () => beat(workerId, "mac", [...inFlight], info(), os.hostname()).catch((e: unknown) => log("heartbeat_error", { error: String(e).slice(0, 160) }));
+  const heartbeat = () => beat(workerId, "mac", [...inFlight], info(), os.hostname()).catch((e: unknown) => log("heartbeat_error", { error: String((e as { cause?: { message?: string } })?.cause?.message ?? (e as Error)?.message ?? e).slice(0, 200) }));
   await heartbeat();
   const timer = setInterval(heartbeat, 60_000);
   let stopping = false;
@@ -123,7 +126,7 @@ async function run(once: boolean) {
     let processed = 0;
     try {
       processed = await drainQueue(chrome.launch, { budgetMs: 20 * 60_000, concurrency: Number(process.env.APPLY_CONCURRENCY), laneJitterMs: [1_500, 3_500] });
-      log("drain", { processed });
+      if (processed) log("drain", { processed });
       await trackReplies();
     } catch (error) {
       log("drain_error", { error: error instanceof Error ? error.message.slice(0, 300) : String(error) });

@@ -38,6 +38,7 @@ export function macBrowser(chromium: Launcher, env: NodeJS.ProcessEnv = process.
   let pdfP: Promise<Browser> | null = null;
   const persistent = () =>
     (ctxP ??= chromium.launchPersistentContext(macProfileDir(env), macLaunchOptions(env)).then((ctx) => {
+      if (env.APPLY_LOG_STEPS === "1") console.log(JSON.stringify({ at: new Date().toISOString(), evt: "chrome_opened", profile: macProfileDir(env) }));
       ctx.on("close", () => {
         ctxP = null;
       });

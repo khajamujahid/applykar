@@ -34,8 +34,15 @@ export type AppEvent = { at: string; kind: string; text: string };
 
 const now = () => new Date().toISOString();
 
+/** Readable one-line step log for long-running workers (the Mac worker sets APPLY_LOG_STEPS=1; pm2 shows it). */
+export function stepLog(id: string, kind: string, text: string, extra: Record<string, unknown> = {}) {
+  if (process.env.APPLY_LOG_STEPS !== "1") return;
+  console.log(JSON.stringify({ at: now(), evt: kind, app: id.slice(0, 8), text: text.replace(/\s+/g, " ").slice(0, 300), ...extra }));
+}
+
 async function addEvent(id: string, kind: string, text: string, patch: Partial<typeof applications.$inferInsert> = {}) {
   const event: AppEvent = { at: now(), kind, text };
+  stepLog(id, kind, text, patch.status ? { status: patch.status } : {});
   await getDb()
     .update(applications)
     .set({ ...patch, events: sql`${applications.events} || ${JSON.stringify([event])}::jsonb`, updatedAt: new Date() })
@@ -443,6 +450,7 @@ export async function processApplication(
     const job = (await getDb().select().from(jobs).where(eq(jobs.id, app.jobId)).limit(1))[0];
     const target = job ? applyTarget(job) : null;
     const source = target?.source ?? null;
+    stepLog(app.id, "claimed", `${job?.companyName ?? "?"} | ${job?.title ?? "?"} (${target?.source ?? job?.source ?? "?"}) ${target?.url ?? job?.applyUrl ?? ""}`);
     if (!job || !target || !source) {
       return needsYou("This career site is not supported for background apply yet. Open the original job link to apply.", { missing: ["Unsupported application site"] });
     }
@@ -488,6 +496,7 @@ export async function processApplication(
       }
       const drafts: { label: string; answer: string }[] = [];
       const llmDrafts: { label: string; answer: string }[] = [];
+      stepLog(app.id, "opening", `${target.url} (submit ${submit ? "on" : "off"})`);
       const { applyOnPage } = await import("@/lib/apply/browser");
       const request: import("@/lib/apply/browser").ApplyRequest = {
         url: target.url,
@@ -622,6 +631,14 @@ export async function processApplication(
       await addEvent(app.id, "failed", `${(result.error ?? "The form could not be completed").slice(0, 200)} (${secs()})`, { ...common, status: "failed", missing: result.missing.slice(0, 20) });
       return "failed";
     } finally {
+      // Mac worker: keep a picture of where each job ended (logs/shots) so "it didn't work" can be checked.
+      const shots = process.env.APPLY_SHOTS_DIR;
+      const last = shots ? (context as unknown as { pages?: () => import("playwright-core").Page[] }).pages?.()?.[0] : undefined;
+      if (shots && last) {
+        const file = path.join(shots, `${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}-${app.id.slice(0, 8)}.jpg`);
+        await mkdir(shots, { recursive: true }).catch(() => undefined);
+        if (await last.screenshot({ path: file, type: "jpeg", quality: 50, timeout: 5_000 }).then(() => true).catch(() => false)) stepLog(app.id, "screenshot", file);
+      }
       await context.close().catch(() => undefined);
       // The tailored resume PDF is only needed while the form is open.
       await rm(path.join(os.tmpdir(), "applykar", app.id), { recursive: true, force: true }).catch(() => undefined);
@@ -705,6 +722,12 @@ export async function drainQueue(
   if (!options.ids) {
     const { autoQueue } = await import("@/lib/apply/auto-pick");
     await autoQueue().catch((error: unknown) => console.error("autoQueue", error instanceof Error ? error.message : error));
+  }
+  // While his Mac worker is online it is the only one that applies (his real Chrome + home connection); the cloud
+  // runs only top up the queue. APPLY_DEFER_TO_MAC=0 turns this off.
+  if ((process.env.VERCEL || process.env.GITHUB_ACTIONS) && process.env.APPLY_DEFER_TO_MAC !== "0" && (await macOnline())) {
+    console.log(JSON.stringify({ evt: "defer_to_mac", ids: options.ids?.length ?? null }));
+    return 0;
   }
   const ids = options.ids ? [...options.ids] : null;
   const allIds = options.ids ? [...options.ids] : null;

@@ -884,6 +884,19 @@ export async function submitAndConfirm(
     const ok = await submitBtn.click({ trial: true, timeout: 5_000 }).then(() => true).catch((e: Error) => e.message.split("\n")[0]);
     return { status: ok === true ? "ready" : "failed", missing: [], proofNote: `trial click: ${ok === true ? "clickable" : ok}`, screenshotPath, answers: filled };
   }
+  // A submit button the site keeps disabled (Rippling: aria-disabled until every required answer is valid) can't be
+  // clicked; say what is still empty instead of timing out (which used to be retried as a "temporary problem").
+  const disabled = async () => submitBtn.evaluate((el) => (el as HTMLButtonElement).disabled || el.getAttribute("aria-disabled") === "true" || el.getAttribute("data-disabled") === "true").catch(() => false);
+  if (await disabled()) {
+    await page.waitForTimeout(3_000);
+    if (await disabled()) {
+      await shoot();
+      const empty = await emptyRequiredFields(page).catch(() => [] as string[]);
+      const errs = await formErrors(page).catch(() => "");
+      const missing = empty.length ? empty.slice(0, 10) : [`Submit button stays disabled${errs ? `: ${errs.slice(0, 160)}` : " (a required answer is missing or invalid)"}`];
+      return { status: "skipped", missing, proofNote: `Filled known answers. Did not submit: the site keeps the Submit button disabled. Unanswered: ${missing.join("; ")}`, screenshotPath, answers: filled };
+    }
+  }
   await submitBtn.click({ timeout: 8_000 }).catch(async () => {
     // A late cookie bar or sticky footer can cover the button: clear overlays and retry once.
     await dismissOverlays(page);
