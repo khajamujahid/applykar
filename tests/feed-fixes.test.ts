@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { applyUrlKey, dedupeKey, markDuplicates } from "@/lib/dedupe";
 import { detectUsScope, detectWorkplace, parseSalary } from "@/lib/enrich/rules";
 import { collapseEworByRole, isEworListing } from "@/lib/feed/ewor";
@@ -443,6 +443,14 @@ describe("feed rank cache and two-phase card merge", () => {
 });
 
 describe("public source parsers", () => {
+  // Fixtures carry fixed late-November 2026 dates; pin the clock so the 7-day retention window doesn't age them out.
+  beforeAll(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-01T12:00:00Z"));
+  });
+  afterAll(() => {
+    vi.useRealTimers();
+  });
   it("parses RemoteOK, keeps US listings, and attributes the RemoteOK URL", () => {
     const [parsed] = parseRemoteOk([
       { legal: "link back" },
