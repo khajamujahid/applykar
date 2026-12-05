@@ -7,6 +7,7 @@ import { ruleAnswer } from "@/lib/profile/rules";
 import { matchOption } from "@/lib/profile/answer-catalog";
 import { hasVerificationChallenge, lastChallenge, nonEnglishResult, planWithLlm, verificationMissed, type ApplyRequest, type ApplyResult } from "@/lib/apply/browser";
 import { isNonEnglishForm } from "@/lib/profile/auto-answer";
+import { acceptLlmAnswer, llmEligible, type LlmDraft } from "@/lib/profile/llm-answer";
 import { blockedResult, challengeResult } from "@/lib/apply/challenge";
 import { parseResumeText } from "@/lib/resume/parse-text";
 
@@ -727,6 +728,7 @@ async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<strin
   // Country/state changes re-render address fields; refill anything that did not stick.
   await page.waitForTimeout(800);
   const missing: string[] = [];
+  const unanswered: { field: WorkdayField; missingLabel: string }[] = [];
   for (const field of await workdayFields(page)) {
     const value = workdayValue(field, request);
     if (value) {
@@ -737,7 +739,34 @@ async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<strin
       continue;
     }
     if (await fieldHasValue(field)) continue;
-    if (field.required) missing.push(withReason(field.label || field.automationId, request));
+    if (field.required) {
+      const missingLabel = withReason(field.label || field.automationId, request);
+      missing.push(missingLabel);
+      unanswered.push({ field, missingLabel });
+    }
+  }
+  // One LLM pass for required free-text boxes nothing else could answer (dropdowns stay missing: no options here).
+  if (request.llmAnswer && unanswered.length) {
+    const textOnly: typeof unanswered = [];
+    for (const u of unanswered) {
+      if (/\(Needs you:/.test(u.missingLabel) || !llmEligible({ label: u.field.label, kind: "text" })) continue;
+      const isList = (await u.field.container.locator("button[aria-haspopup='listbox'], input[type='checkbox'], input[type='radio']").count().catch(() => 1)) > 0;
+      const hasBox = (await u.field.container.locator("input:not([type='hidden']):not([type='checkbox']):not([type='radio']), textarea").count().catch(() => 0)) > 0;
+      if (!isList && hasBox) textOnly.push(u);
+    }
+    if (textOnly.length) {
+      const asked = textOnly.map((u, i) => ({ id: `wd${i}`, label: u.field.label, kind: "text" as const, options: [] as string[] }));
+      const got = await request.llmAnswer(asked).catch(() => ({}) as Record<string, string>);
+      const accepted: LlmDraft[] = [];
+      for (const [i, u] of textOnly.entries()) {
+        const value = acceptLlmAnswer(asked[i]!, got[`wd${i}`]);
+        if (!value || !(await fillWorkdayField(page, u.field, value).catch(() => false))) continue;
+        const at = missing.indexOf(u.missingLabel);
+        if (at >= 0) missing.splice(at, 1);
+        accepted.push({ label: u.field.label, answer: value });
+      }
+      if (accepted.length) request.onLlmAccepted?.(accepted);
+    }
   }
   // One entry per question (Workday can expose a checkbox and its wrapper as two fields); keep the one with a reason.
   const base = (m: string) => m.replace(/\s*\(Needs you:.*\)$/, "").trim().toLowerCase();

@@ -8,7 +8,7 @@ import { addCustomAnswerAction, deleteCustomAnswerAction, newProfileAction, save
 
 type ProfileCard = { id: string; name: string; resumeFilename: string | null; years: number | null; tags: string[]; isDefault: boolean };
 type Selected = { id: string; name: string; titles: string; locations: string; salary: string; years: number | null; resumeFilename: string | null; structured: boolean };
-type SavedItem = { key: string; question: string; answer: string; label: string; group: string; custom: boolean; auto?: boolean };
+type SavedItem = { key: string; question: string; answer: string; label: string; group: string; custom: boolean; auto?: boolean; source?: string | null };
 type Personal = { name: string; email: string; phone: string; linkedin: string; location: string; remote: string; jobType: string };
 
 export function ProfilesScreen({ profiles, max, selected, personal, answers }: { profiles: ProfileCard[]; max: number; selected: Selected; personal: Personal; answers: SavedItem[] }) {
@@ -212,7 +212,7 @@ function SavedAnswer({ item, profileId }: { item: SavedItem; profileId: string }
       ) : (
         <span className={`min-w-0 flex-1 truncate ${empty ? "italic text-[#b07a12]" : ""}`}>{empty ? "Needs answer" : value}</span>
       )}
-      {item.auto && !editing && !empty ? <span className="shrink-0 rounded bg-[#efeafe] px-1.5 py-0.5 text-[10.5px] font-medium text-[#4a3bd4]" title="Drafted from your resume during an application. Edit to make it yours.">Auto from resume</span> : null}
+      {item.auto && !editing && !empty ? <span className="shrink-0 rounded bg-[#efeafe] px-1.5 py-0.5 text-[10.5px] font-medium text-[#4a3bd4]" title={item.source === "auto_llm" ? "Drafted by AI from your resume and the job description during an application. Edit to make it yours." : "Drafted from your resume during an application. Edit to make it yours."}>{item.source === "auto_llm" ? "Auto (AI)" : "Auto from resume"}</span> : null}
       <button type="button" aria-label={editing ? "Save answer" : "Edit answer"} onClick={() => (editing ? save() : setEditing(true))} className="shrink-0 rounded p-1 text-[#3f3e55] hover:bg-muted">
         {pending ? <Loader2 className="size-3.5 animate-spin" /> : editing ? <Check className="size-3.5" /> : <Pencil className="size-3.5" />}
       </button>

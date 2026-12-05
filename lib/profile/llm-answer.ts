@@ -6,15 +6,16 @@
  */
 import { chat, type ChatResult } from "@/lib/ai/gateway";
 import { cleanQuestion, matchOption } from "@/lib/profile/answer-catalog";
-import { PERSONAL_ARTIFACT_RE, SENSITIVE_RE, type AutoContext } from "@/lib/profile/auto-answer";
+import { PERSONAL_ARTIFACT_RE, SENSITIVE_RE, WHY_COMPANY_RE, type AutoContext } from "@/lib/profile/auto-answer";
 import type { ApplyPlan, FormQuestion, PlannedAnswer } from "@/lib/apply/plan";
 import { CAPTCHA_MISSING } from "@/lib/apply/challenge";
 
 export const LLM_SOURCE = "auto_llm";
 
-export type LlmQuestion = { label: string; options: string[]; kind: "text" | "choice" };
+export type LlmQuestion = { id: string; label: string; options: string[]; kind: "text" | "choice" };
 export type LlmDraft = { label: string; answer: string };
-export type LlmAnswerer = (questions: LlmQuestion[]) => Promise<LlmDraft[]>;
+/** Answers keyed by FormQuestion.id; questions the model could not support are left out. */
+export type LlmAnswerer = (unanswered: LlmQuestion[]) => Promise<Record<string, string>>;
 export type LlmContext = AutoContext & { jobDescription?: string };
 
 /** Never asked of the model: EEO/self-ID, age/DOB, pay, visa/authorization, clearance, legal history, attestations. */
@@ -26,7 +27,7 @@ const PERSONAL_FIELD_RE =
 
 export function llmEligible(question: Pick<FormQuestion, "label" | "kind">): boolean {
   const label = cleanQuestion(question.label);
-  if (!label || label.length < 3 || question.kind === "file") return false;
+  if (!label || label.length < 3 || question.kind === "file" || /password/i.test(label)) return false;
   return !(SENSITIVE_RE.test(label) || PERSONAL_ARTIFACT_RE.test(label) || LLM_SKIP_RE.test(label) || PERSONAL_FIELD_RE.test(label) || /captcha|human|robot/i.test(label));
 }
 
@@ -66,14 +67,14 @@ export function acceptLlmAnswer(question: LlmQuestion, answer: string | null | u
   return value.slice(0, 1500);
 }
 
-/** One batched gateway call for the given questions. Returns only accepted answers; [] on any failure. */
+/** One batched gateway call for the given questions. Returns accepted answers keyed by question id; {} on any failure. */
 export async function draftAnswersWithLlm(
   questions: LlmQuestion[],
   ctx: LlmContext,
   deps: { chat: (...args: Parameters<typeof chat>) => Promise<ChatResult> } = { chat },
-): Promise<LlmDraft[]> {
+): Promise<Record<string, string>> {
   const list = questions.filter((q) => llmEligible(q)).slice(0, 25);
-  if (!list.length || !ctx.resumeText.trim()) return [];
+  if (!list.length || !ctx.resumeText.trim()) return {};
   const payload = {
     job: { title: ctx.job?.title ?? "", company: ctx.job?.companyName ?? "" },
     questions: list.map((q, i) => ({ i, question: cleanQuestion(q.label), ...(q.options.length ? { options: q.options.slice(0, 40) } : {}) })),
@@ -81,17 +82,17 @@ export async function draftAnswersWithLlm(
   const user = `RESUME:\n${ctx.resumeText.slice(0, 12_000)}\n\nJOB DESCRIPTION:\n${(ctx.jobDescription ?? "").slice(0, 6_000) || "(not available)"}\n\nQUESTIONS (JSON):\n${JSON.stringify(payload)}`;
   try {
     const result = await deps.chat([{ role: "system", content: SYSTEM }, { role: "user", content: user }], { json: true, timeoutMs: 20_000 });
-    if (!result.ok) return [];
-    const out: LlmDraft[] = [];
+    if (!result.ok) return {};
+    const out: Record<string, string> = {};
     for (const a of parseAnswers(result.content)) {
       const q = list[a.i];
-      if (!q) continue;
+      if (!q || q.id in out) continue;
       const value = acceptLlmAnswer(q, a.answer);
-      if (value && !out.some((o) => o.label === q.label)) out.push({ label: q.label, answer: value });
+      if (value) out[q.id] = value;
     }
     return out;
   } catch {
-    return [];
+    return {};
   }
 }
 
@@ -112,13 +113,13 @@ export async function fillMissingWithLlm(plan: ApplyPlan, questions: FormQuestio
     targets.push(q);
   }
   if (!targets.length) return [];
-  const asked: LlmQuestion[] = targets.map((q) => ({ label: cleanQuestion(q.label), options: q.options, kind: q.kind === "choice" ? "choice" : "text" }));
-  const drafts = await llm(asked).catch(() => [] as LlmDraft[]);
+  const asked: LlmQuestion[] = targets.map((q) => ({ id: q.id, label: cleanQuestion(q.label), options: q.options, kind: q.kind === "choice" ? "choice" : "text" }));
+  const drafts = await llm(asked).catch(() => ({}) as Record<string, string>);
   const accepted: LlmDraft[] = [];
-  for (const draft of drafts) {
-    const idx = asked.findIndex((a) => a.label === draft.label);
+  for (const [id, raw] of Object.entries(drafts ?? {})) {
+    const idx = asked.findIndex((a) => a.id === id);
     if (idx < 0) continue;
-    const value = acceptLlmAnswer(asked[idx]!, draft.answer);
+    const value = acceptLlmAnswer(asked[idx]!, raw);
     if (!value) continue;
     const q = targets[idx]!;
     const answer: PlannedAnswer = { id: q.id, label: asked[idx]!.label, value, kind: q.kind === "choice" ? "choice" : "text" };
@@ -129,4 +130,20 @@ export async function fillMissingWithLlm(plan: ApplyPlan, questions: FormQuestio
   }
   plan.ready = plan.missing.length === 0;
   return accepted;
+}
+
+/**
+ * Job/company-specific answers ("Why WHOOP?", cover letters, anything naming the employer or longer than 240 chars)
+ * are used on the current form only, never saved to Profiles for reuse on other jobs.
+ */
+export function persistableAnswer(item: { label: string; answer: string }, companyName?: string | null): boolean {
+  const label = cleanQuestion(item.label);
+  if (item.answer.length > 240) return false;
+  if (/why (this|our|us|the)\b|cover letter|what attracted you|letter of interest/i.test(label) || WHY_COMPANY_RE.test(label.replace(/\*/g, "").trim())) return false;
+  const company = (companyName ?? "").trim();
+  if (company.length > 1) {
+    const esc = company.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (new RegExp(esc, "i").test(item.answer) || new RegExp(esc, "i").test(label)) return false;
+  }
+  return true;
 }

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { planForm, type FormQuestion } from "@/lib/apply/plan";
 import { defaultAnswers } from "@/lib/profile/defaults";
 import { autoAnswer, isNonEnglishForm, type AutoContext } from "@/lib/profile/auto-answer";
-import { acceptLlmAnswer, draftAnswersWithLlm, fillMissingWithLlm, llmEligible, type LlmQuestion } from "@/lib/profile/llm-answer";
+import { acceptLlmAnswer, draftAnswersWithLlm, fillMissingWithLlm, llmEligible, persistableAnswer, type LlmQuestion } from "@/lib/profile/llm-answer";
 import { excludedSourcesForRuntime, proofNoteFor } from "@/lib/apply/pipeline";
 import type { ChatResult } from "@/lib/ai/gateway";
 
@@ -36,30 +36,27 @@ describe("draftAnswersWithLlm", () => {
   it("makes one batched call and keeps only valid answers", async () => {
     const chat = vi.fn(async () => ok(JSON.stringify({ answers: [{ i: 0, answer: "I built Python and Kafka pipelines on AWS at Optum." }, { i: 1, answer: "Expert" }, { i: 2, answer: "Intermediate" }] })));
     const qs: LlmQuestion[] = [
-      { label: "Describe a data pipeline you built", options: [], kind: "text" },
-      { label: "Kafka level", options: ["Beginner", "Intermediate", "Advanced"], kind: "choice" },
-      { label: "Python level", options: ["Beginner", "Intermediate", "Advanced"], kind: "choice" },
-      { label: "Gender", options: ["Male", "Female"], kind: "choice" },
+      { id: "a", label: "Describe a data pipeline you built", options: [], kind: "text" },
+      { id: "b", label: "Kafka level", options: ["Beginner", "Intermediate", "Advanced"], kind: "choice" },
+      { id: "c", label: "Python level", options: ["Beginner", "Intermediate", "Advanced"], kind: "choice" },
+      { id: "d", label: "Gender", options: ["Male", "Female"], kind: "choice" },
     ];
     const out = await draftAnswersWithLlm(qs, { ...ctx, jobDescription: "Kafka, Python" }, { chat });
     expect(chat).toHaveBeenCalledTimes(1);
     const sent = JSON.stringify((chat.mock.calls[0] as unknown[])[0]);
     expect(sent).not.toContain("Gender");
-    expect(out).toEqual([
-      { label: "Describe a data pipeline you built", answer: "I built Python and Kafka pipelines on AWS at Optum." },
-      { label: "Python level", answer: "Intermediate" },
-    ]);
+    expect(out).toEqual({ a: "I built Python and Kafka pipelines on AWS at Optum.", c: "Intermediate" });
   });
   it("falls back quietly on gateway errors and bad JSON", async () => {
-    const q: LlmQuestion[] = [{ label: "Describe a project you are proud of", options: [], kind: "text" }];
-    expect(await draftAnswersWithLlm(q, ctx, { chat: async () => ({ ok: false, code: "billing", error: "no credit" }) })).toEqual([]);
-    expect(await draftAnswersWithLlm(q, ctx, { chat: async () => ok("not json") })).toEqual([]);
-    expect(await draftAnswersWithLlm(q, ctx, { chat: async () => { throw new Error("boom"); } })).toEqual([]);
+    const q: LlmQuestion[] = [{ id: "q", label: "Describe a project you are proud of", options: [], kind: "text" }];
+    expect(await draftAnswersWithLlm(q, ctx, { chat: async () => ({ ok: false, code: "billing", error: "no credit" }) })).toEqual({});
+    expect(await draftAnswersWithLlm(q, ctx, { chat: async () => ok("not json") })).toEqual({});
+    expect(await draftAnswersWithLlm(q, ctx, { chat: async () => { throw new Error("boom"); } })).toEqual({});
   });
   it("rejects null-ish text and off-list options", () => {
-    expect(acceptLlmAnswer({ label: "x", options: [], kind: "text" }, "N/A")).toBeNull();
-    expect(acceptLlmAnswer({ label: "x", options: ["Yes", "No"], kind: "choice" }, "yes")).toBe("Yes");
-    expect(acceptLlmAnswer({ label: "x", options: ["Yes", "No"], kind: "choice" }, "Maybe later")).toBeNull();
+    expect(acceptLlmAnswer({ id: "x", label: "x", options: [], kind: "text" }, "N/A")).toBeNull();
+    expect(acceptLlmAnswer({ id: "x", label: "x", options: ["Yes", "No"], kind: "choice" }, "yes")).toBe("Yes");
+    expect(acceptLlmAnswer({ id: "x", label: "x", options: ["Yes", "No"], kind: "choice" }, "Maybe later")).toBeNull();
   });
 });
 
@@ -68,7 +65,7 @@ describe("fillMissingWithLlm", () => {
     const questions: FormQuestion[] = [{ id: "q1", label: "Describe your approach to code review*", required: true, kind: "text", options: [] }];
     const plan = planForm(questions, defaultAnswers(), { name: "Khaja Mujahiddin Mohammed", email: "k@example.com" });
     expect(plan.ready).toBe(false);
-    const accepted = await fillMissingWithLlm(plan, questions, async (qs) => qs.map((q) => ({ label: q.label, answer: "I review for correctness and tests." })));
+    const accepted = await fillMissingWithLlm(plan, questions, async (qs) => Object.fromEntries(qs.map((q) => [q.id, "I review for correctness and tests."])));
     expect(accepted).toHaveLength(1);
     expect(plan.ready).toBe(true);
     expect(plan.answers.find((a) => a.id === "q1")?.value).toBe("I review for correctness and tests.");
@@ -105,6 +102,16 @@ describe("new deterministic rules", () => {
   });
 });
 
+describe("persistableAnswer", () => {
+  it("keeps generic answers, drops company-specific or long ones", () => {
+    expect(persistableAnswer({ label: "Describe your approach to code review", answer: "I review for correctness and tests." }, "WHOOP")).toBe(true);
+    expect(persistableAnswer({ label: "Why WHOOP?", answer: "Short." }, "WHOOP")).toBe(false);
+    expect(persistableAnswer({ label: "Why this role?", answer: "Short." }, "WHOOP")).toBe(false);
+    expect(persistableAnswer({ label: "Tell us about yourself", answer: "I like WHOOP." }, "WHOOP")).toBe(false);
+    expect(persistableAnswer({ label: "Tell us about yourself", answer: "x".repeat(241) }, "WHOOP")).toBe(false);
+  });
+});
+
 describe("pipeline helpers", () => {
   it("failed rows always get a proofNote", () => {
     expect(proofNoteFor({ status: "failed", proofNote: null, error: "Stopped after 300s" })).toBe("Stopped after 300s");
@@ -112,7 +119,7 @@ describe("pipeline helpers", () => {
     expect(proofNoteFor({ status: "applied", proofNote: "Thanks" })).toBe("Thanks");
   });
   it("Vercel leaves Workday/iCIMS/Amazon for the GitHub worker", () => {
-    expect(excludedSourcesForRuntime({ VERCEL: "1" } as NodeJS.ProcessEnv)).toEqual(["workday", "icims", "amazon"]);
-    expect(excludedSourcesForRuntime({ GITHUB_ACTIONS: "true" } as NodeJS.ProcessEnv)).toEqual([]);
+    expect(excludedSourcesForRuntime({ VERCEL: "1" } as unknown as NodeJS.ProcessEnv)).toEqual(["workday", "icims", "amazon"]);
+    expect(excludedSourcesForRuntime({ GITHUB_ACTIONS: "true" } as unknown as NodeJS.ProcessEnv)).toEqual([]);
   });
 });

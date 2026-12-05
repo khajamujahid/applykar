@@ -224,7 +224,12 @@ export async function updateAnswers(profileId: string, answers: AnswerRecord[]):
  * Saves answers the bot drafted from the resume (source "auto_resume", or "auto_llm" for the AI fallback) so the next form reuses them and the owner
  * can review them in Profiles. Never overwrites an answer the owner typed.
  */
-export async function saveAutoAnswers(profileId: string, drafts: { label: string; answer: string }[], source: "auto_resume" | "auto_llm" = "auto_resume"): Promise<number> {
+export type AutoAnswerSource = "auto_resume" | "auto_llm";
+export async function saveAutoAnswers(
+  profileId: string,
+  drafts: { label: string; answer: string; source?: AutoAnswerSource }[],
+  defaultSource: AutoAnswerSource = "auto_resume",
+): Promise<number> {
   const answers = await getAnswers(profileId);
   const db = getDb();
   let saved = 0;
@@ -234,8 +239,10 @@ export async function saveAutoAnswers(profileId: string, drafts: { label: string
     const key = matchAnswerKey(question, answers) ?? customAnswerKey(question);
     // Secrets (ATS passwords) are only ever typed by the owner via updateAnswers, which encrypts them.
     if (SECRET_ANSWER_KEYS.has(key)) continue;
+    // Never overwrite a non-blank answer (owner-typed rows have source NULL); only new keys or blank rows are filled.
     const existing = answers.find((a) => a.key === key);
     if (existing?.answer.trim()) continue;
+    const source = draft.source ?? defaultSource;
     await db
       .insert(standardAnswers)
       .values({ profileId, key, question: existing?.question ?? question, answer: draft.answer.trim(), source })

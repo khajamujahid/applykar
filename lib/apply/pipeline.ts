@@ -21,7 +21,7 @@ import { mailWaiter } from "@/lib/apply/mail-wait";
 import { OWNER_NAME } from "@/lib/profile/defaults";
 import { getAnswers, getProfile, rememberQuestions, saveAutoAnswers } from "@/lib/services/profiles";
 import { autoAnswer, NON_ENGLISH_MISSING, totalYears, type AutoContext } from "@/lib/profile/auto-answer";
-import { draftAnswersWithLlm, LLM_SOURCE } from "@/lib/profile/llm-answer";
+import { draftAnswersWithLlm, LLM_SOURCE, persistableAnswer } from "@/lib/profile/llm-answer";
 import { parseResumeText, validateTailored } from "@/lib/resume/parse-text";
 import { tailorResume } from "@/lib/resume/tailor";
 import { resumePdf } from "@/lib/resume/pdf";
@@ -369,9 +369,9 @@ export async function processApplication(
           return value;
         },
         // After the rule/resume answers: one batched AI call for what is still missing. Any gateway error -> [] (old behaviour).
-        llmAnswer: async (questions) => {
-          const jobDescription = await fullDescription(job.id).catch(() => "");
-          return draftAnswersWithLlm(questions, { ...ctx, jobDescription });
+        llmAnswer: async (unanswered) => {
+          const description = (await fullDescription(app.jobId).catch(() => "")).slice(0, 4000);
+          return draftAnswersWithLlm(unanswered, { ...ctx, jobDescription: description });
         },
         onLlmAccepted: (accepted) => {
           llmDrafts.push(...accepted);
@@ -402,12 +402,14 @@ export async function processApplication(
       ]).finally(() => { clearTimeout(timer); releaseLock(); });
       const uploaded = (result.answers ?? []).some((a) => a.question === "Resume") || Boolean((request as { uploadedResume?: string }).uploadedResume);
       if (resume && uploaded) await addEvent(app.id, "resume_uploaded", `Uploaded your ${resume.note.startsWith("Tailored") ? "tailored " : ""}resume (${resume.filename}, ${Math.round(resume.pdf.length / 1024)} KB, sha256 ${createHash("sha256").update(resume.pdf).digest("hex").slice(0, 12)})`).catch(() => undefined);
-      if (drafts.length) {
-        const n = await saveAutoAnswers(app.profileId, drafts).catch(() => 0);
+      // Job/company-specific answers ("Why <Company>?", cover letters, long essays) fill this form only.
+      const keep = (d: { label: string; answer: string }) => persistableAnswer(d, job.companyName);
+      if (drafts.filter(keep).length) {
+        const n = await saveAutoAnswers(app.profileId, drafts.filter(keep)).catch(() => 0);
         if (n) await addEvent(app.id, "auto_answers", `Answered ${n} new question${n > 1 ? "s" : ""} from your resume (saved as "Auto from resume" in Profiles)`).catch(() => undefined);
       }
       if (llmDrafts.length) {
-        const n = await saveAutoAnswers(app.profileId, llmDrafts, LLM_SOURCE).catch(() => 0);
+        const n = await saveAutoAnswers(app.profileId, llmDrafts.filter(keep).map((d) => ({ ...d, source: LLM_SOURCE as typeof LLM_SOURCE })), LLM_SOURCE).catch(() => 0);
         await addEvent(app.id, "auto_llm", `AI drafted ${llmDrafts.length} answer${llmDrafts.length > 1 ? "s" : ""} from your resume and the job description${n ? ` (${n} saved to Profiles)` : ""}`).catch(() => undefined);
       }
       const common = { answers: result.answers ?? [], proofPng: null, proofNote: proofNoteFor(result) };
