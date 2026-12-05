@@ -104,7 +104,14 @@ describe("matching: sender, age, multiple codes", () => {
   });
   it("needs-you text never contains a code", () => {
     expect(verificationMissText("code", "amazon", "timeout")).toBe("Amazon jobs verification code (Needs you: none arrived in the connected Gmail within 3 minutes)");
+    const saved = { id: process.env.AUTH_GOOGLE_ID, secret: process.env.AUTH_GOOGLE_SECRET };
+    delete process.env.AUTH_GOOGLE_ID;
+    expect(verificationMissText("link", "workday", "reconnect")).toMatch(/no Google OAuth client/);
+    process.env.AUTH_GOOGLE_ID = "id";
+    process.env.AUTH_GOOGLE_SECRET = "secret";
     expect(verificationMissText("link", "workday", "reconnect")).toMatch(/reconnected on the Inbox page/);
+    if (saved.id === undefined) delete process.env.AUTH_GOOGLE_ID; else process.env.AUTH_GOOGLE_ID = saved.id;
+    if (saved.secret === undefined) delete process.env.AUTH_GOOGLE_SECRET; else process.env.AUTH_GOOGLE_SECRET = saved.secret;
     expect(verificationMissText("code", "icims", "no_inbox")).toMatch(/connect your application Gmail/);
   });
 });

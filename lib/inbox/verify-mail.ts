@@ -222,6 +222,8 @@ export function gmailVerifier(opts: {
 export function verificationMissText(kind: "code" | "link", ats: VerifyAts, reason: MissReason | null | undefined, minutes = 3): string {
   const what = kind === "code" ? `${ATS_LABEL[ats]} verification code` : `${ATS_LABEL[ats]} email confirmation link`;
   if (reason === "no_inbox") return `${what} (Needs you: connect your application Gmail on the Inbox page so Applykar can read it)`;
+  // Without the OAuth client the refresh can't run (e.g. the GitHub worker), so the Gmail itself is fine.
+  if (reason === "reconnect" && !(process.env.AUTH_GOOGLE_ID && process.env.AUTH_GOOGLE_SECRET)) return `${what} (Needs setup: this apply runner has no Google OAuth client (AUTH_GOOGLE_ID / AUTH_GOOGLE_SECRET) to read Gmail codes)`;
   if (reason === "reconnect") return `${what} (Needs you: the connected Gmail needs to be reconnected on the Inbox page)`;
   return `${what} (Needs you: none arrived in the connected Gmail within ${minutes} minutes)`;
 }
