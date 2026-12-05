@@ -20,11 +20,13 @@ config({ path: process.env.APPLYKAR_ENV || ".env" });
 config({ path: ".env.local" });
 process.env.APPLY_RUNTIME = "mac";
 process.env.APPLY_CONCURRENCY ||= "2";
-// Mac state machine defaults: emailed codes polled every 3s for up to 90s; text typed at 30-70 ms per key.
+// Mac state machine defaults: emailed codes polled every 3s for up to 90s.
 process.env.MAIL_WAIT_MS ||= "3000";
 process.env.MAIL_WAIT_ATTEMPTS ||= "30";
 process.env.VERIFY_POLL_MS ||= "3000";
-process.env.APPLY_TYPE_DELAY_MS ??= "30-70";
+// Speed: plain fill() for text (set APPLY_TYPE_DELAY_MS="30-70" to type key by key), 8s same-site gap.
+process.env.APPLY_TYPE_DELAY_MS ??= "";
+process.env.APPLY_HOST_GAP_MS ||= "8000";
 // Readable per-job steps in pm2 logs, plus a screenshot of where each job ended.
 process.env.APPLY_LOG_STEPS ||= "1";
 process.env.APPLY_SHOTS_DIR ||= `${os.homedir()}/applykar-worker/logs/shots`;
@@ -122,19 +124,27 @@ async function run(once: boolean) {
   process.on("SIGINT", () => void stop("SIGINT"));
   process.on("SIGTERM", () => void stop("SIGTERM"));
   log("started", { workerId, ...info() });
+  // Cheap queue check every ~10s; the heavier chores (auto-queue top-up, Gmail reply tracking) every 5 minutes.
+  const idleMs = Number(process.env.MAC_IDLE_MS || 10_000);
+  const choresMs = Number(process.env.MAC_CHORES_MS || 5 * 60_000);
+  let lastChores = 0;
   for (;;) {
     let processed = 0;
+    const chores = Date.now() - lastChores >= choresMs;
     try {
-      processed = await drainQueue(chrome.launch, { budgetMs: 20 * 60_000, concurrency: Number(process.env.APPLY_CONCURRENCY), laneJitterMs: [1_500, 3_500] });
-      if (processed) log("drain", { processed });
-      await trackReplies();
+      const t = Date.now();
+      processed = await drainQueue(chrome.launch, { budgetMs: 20 * 60_000, concurrency: Number(process.env.APPLY_CONCURRENCY), laneJitterMs: [0, 400], autoQueue: chores });
+      if (processed) log("drain", { processed, secs: Math.round((Date.now() - t) / 1000) });
+      if (chores) {
+        lastChores = Date.now();
+        await trackReplies();
+      }
     } catch (error) {
       log("drain_error", { error: error instanceof Error ? error.message.slice(0, 300) : String(error) });
     }
     await heartbeat();
     if (once) break;
-    // Idle: check again in a minute (sooner after a busy drain).
-    await sleep(processed ? 5_000 : Number(process.env.MAC_IDLE_MS || 60_000));
+    await sleep(processed ? 1_000 : idleMs);
   }
   await stop("once");
 }

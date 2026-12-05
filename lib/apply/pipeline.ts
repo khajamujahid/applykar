@@ -705,7 +705,7 @@ export const inFlight = new Set<string>();
 /** Work the queue for up to `budgetMs` with N parallel tabs in one browser; if jobs remain, hand off to a fresh run. */
 export async function drainQueue(
   launch: () => Promise<Browser>,
-  options: { ids?: string[]; budgetMs?: number; origin?: string; concurrency?: number; laneJitterMs?: [number, number] } = {},
+  options: { ids?: string[]; budgetMs?: number; origin?: string; concurrency?: number; laneJitterMs?: [number, number]; autoQueue?: boolean } = {},
 ): Promise<number> {
   const started = Date.now();
   const budget = options.budgetMs ?? 230_000;
@@ -719,7 +719,7 @@ export async function drainQueue(
   let browserBroken = false;
   await failStuckApplications().catch(() => undefined);
   // Background auto-apply: top up the queue with new matches before working it (no-op when it is off).
-  if (!options.ids) {
+  if (!options.ids && options.autoQueue !== false) {
     const { autoQueue } = await import("@/lib/apply/auto-pick");
     await autoQueue().catch((error: unknown) => console.error("autoQueue", error instanceof Error ? error.message : error));
   }
@@ -793,7 +793,7 @@ export async function drainQueue(
       .catch(() => undefined);
   }
   // Next batch (within the daily limit) so the hand-off below keeps going without anyone pressing a button.
-  if (!options.ids && !browserBroken) {
+  if (!options.ids && !browserBroken && options.autoQueue !== false) {
     const { autoQueue } = await import("@/lib/apply/auto-pick");
     await autoQueue().catch(() => undefined);
   }
