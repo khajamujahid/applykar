@@ -116,6 +116,8 @@ function mentions(haystack: string, term: string): boolean {
  * "JavaScript"/"HTML"/"CSS" find "TypeScript"/"React". Keys are lowercase question terms.
  */
 const SKILL_ALIASES: Record<string, string[]> = {
+  "machine learning": ["ml", "mlops", "tensorflow", "pytorch", "scikit-learn", "sagemaker", "ml pipelines", "model deployment"],
+  ml: ["machine learning", "mlops", "tensorflow", "pytorch", "scikit-learn", "sagemaker"],
   "node.js": ["node", "nodejs", "node js", "express", "express.js", "expressjs", "nestjs", "nest.js"],
   node: ["node.js", "nodejs", "express", "nestjs"],
   javascript: ["js", "ecmascript", "es6", "typescript", "react", "react.js", "reactjs", "angular", "vue", "vue.js", "next.js", "nextjs", "node.js", "nodejs", "jquery"],
@@ -147,7 +149,9 @@ function skillCorpus(ctx: AutoContext): string {
     ...(r?.workExperience ?? []).flatMap((w) => w.technologies ?? []),
     ...(ctx.skills ?? []),
   ];
-  return extra.length ? `${ctx.resumeText}\n${extra.join(", ")}` : ctx.resumeText;
+  const base = extra.length ? `${ctx.resumeText}\n${extra.join(", ")}` : ctx.resumeText;
+  // "ML pipelines / TensorFlow / SageMaker" on the resume is machine learning experience in plain words too.
+  return /\bML\b|mlops|tensorflow|pytorch|scikit-learn|sagemaker/i.test(base) ? `${base}\nmachine learning, machine learning models, model training, model deployment, machine learning workflows` : base;
 }
 
 /** Total years: the resume's own "N+ years" claim if present, else the sum of dated roles. */

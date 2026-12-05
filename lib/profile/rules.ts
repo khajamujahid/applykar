@@ -371,6 +371,11 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
     // The list is not shown (combobox): it is a "Are you based in one of the countries we hire in?" yes/no and he is in the U.S.
     if (yesNo(opts) || !opts.length) return { value: "Yes" };
   }
+  // "Are you located in the Dallas Fort Worth area? … No relocation is provided." He lives in New Haven, CT and the role
+  // offers no relocation, so the honest answer is No (never Yes from the hybrid/relocation answers).
+  if (/\b(are|do) you\b[^?]{0,20}\b(based|located|living|residing|reside|live)\b[^?]{0,10}\b(in|near|within)\b/i.test(q) && /no relocation|relocation (is )?not (provided|offered|available)|not (provide|offer)(ing)? relocation|local candidates only/i.test(q) && !HOME_AREA.test(q)) {
+    return { value: opts.length ? (opts.find((o) => /^no\b/i.test(o.trim())) ?? "No") : "No" };
+  }
   // Currently based in a specific city outside Connecticut (Los Angeles, Austin, …) is a fact about where he lives today:
   // answer Yes only when the question also offers relocation; otherwise it is his call.
   if (/\b(currently|presently)\b[^?]{0,20}\b(based|located|living|residing|reside|live)\b[^?]{0,10}\b(in|near|within)\b/i.test(q) && !/relocat|willing|open to|or be willing/i.test(q) && !HOME_AREA.test(q) && !US_MARK.test(q) && !(NON_US.test(q) && !US_MARK.test(q)) && /\b(in|near|within)\s+[A-Z][a-z]+/.test(q) && !/united states|\bU\.?S\.?\b|any of|following|these/i.test(q)) {

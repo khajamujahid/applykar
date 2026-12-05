@@ -502,6 +502,7 @@ export async function processApplication(
         url: target.url,
         source,
         employer: job.companyName,
+        jobTitle: job.title,
         answers,
         resumeText,
         resumeFilename: profile?.resumeFilename ?? null,

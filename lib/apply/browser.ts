@@ -36,6 +36,8 @@ export type ApplyRequest = {
   url: string;
   source: ApplySource;
   employer: string;
+  /** Job title (used for a generated cover letter when one is required). */
+  jobTitle?: string | null;
   /** Set by the ATS flow once the resume file is accepted on the page (filename). */
   uploadedResume?: string;
   answers: AnswerRecord[];
@@ -499,6 +501,12 @@ export function singleFigure(value: string): string | null {
   return String(Math.round(Number(m[1]) * (m[2] ? 1000 : 1)));
 }
 
+/** "$95,000–$120,000 per year (or C2C at $65/hr+)" -> "95000-120000" (first two annual figures), else null. */
+export function salaryRange(value: string): string | null {
+  const nums = [...value.replace(/,/g, "").matchAll(/(\d+(?:\.\d+)?)\s*(k)?\b/gi)].map((m) => Math.round(Number(m[1]) * (m[2] ? 1000 : 1))).filter((n) => n >= 10_000);
+  return nums.length >= 2 ? `${nums[0]}-${nums[1]}` : null;
+}
+
 /** Reshape a saved answer for the input it goes into: one figure for numeric fields, ISO dates for date inputs. */
 async function fieldValue(control: import("playwright-core").Locator, value: string, label?: string): Promise<string> {
   // #41: a desired-pay box gets one figure; "$65 per hour or higher (C2C)" typed into a digit mask becomes "652".
@@ -507,9 +515,15 @@ async function fieldValue(control: import("playwright-core").Locator, value: str
     if (one) return one;
   }
   // "A numerical answer is required" (Rippling salary questions): one plain number, never "$95,000 - $120,000".
-  if (label && /numer(ical|ic) (answer|value|response)|numbers? only|digits only|whole number/i.test(label) && /\d/.test(value) && /[^\d]/.test(value.trim())) {
+  const numericOnly = Boolean(label && /numer(ical|ic) (answer|value|response)|numbers? only|digits only|whole number/i.test(label));
+  if (numericOnly && /\d/.test(value) && /[^\d]/.test(value.trim())) {
     const one = singleFigure(value);
     if (one) return one;
+  }
+  // A free-text salary *range* question gets "95000-120000" (the annual range from his answer, no hourly add-on).
+  if (!numericOnly && label && /(salary|compensation|pay)\b.{0,30}\brange|range\b.{0,30}(salary|compensation|pay)/i.test(label)) {
+    const range = salaryRange(value);
+    if (range) return range;
   }
   const info = await control
     .evaluate((node: Element) => {
@@ -794,6 +808,12 @@ export async function applyOnPage(page: Page, request: ApplyRequest, options?: {
     if ((await file.count()) > 0 && resumePath.endsWith(".txt")) await file.setInputFiles(resumePath);
   }
   if (resumeDone && !filled.some((f) => f.question === "Resume")) filled.push({ question: "Resume", answer: resumeDone });
+  // A required "Cover letter" file box (Rippling keeps Apply disabled without it): attach a short generated letter.
+  if (request.applicant?.name) {
+    const { uploadRequiredCoverLetter } = await import("@/lib/apply/cover-letter");
+    const cover = await uploadRequiredCoverLetter(page, { name: request.applicant.name, email: request.applicant.email, title: request.jobTitle, company: request.employer, years: request.applicant.yearsExperience }).catch(() => null);
+    if (cover) filled.push({ question: "Cover letter", answer: cover });
+  }
   mark("resume");
   // Tier 2: LLM DOM agent for multi-step forms and controls the adapters could not fill (never for hard-sensitive items).
   let agentLog: string[] | undefined;

@@ -59,7 +59,7 @@ export const ANSWER_CATALOG: CatalogEntry[] = [
   { key: "salary_hourly", group: "Job preferences", label: "Hourly rate (C2C)", question: "Desired hourly / C2C rate", answer: "$65 per hour or higher (C2C)", match: /hourly|per hour|bill rate|\brate\b/i },
   { key: "salary_expectation", group: "Job preferences", label: "Desired salary", question: "Desired salary", answer: "$95,000–$120,000 per year (or C2C at $65/hr+)", match: /salary|compensation|pay expectation|desired pay|expected pay|pay range|\bwages?\b/i },
   { key: "employment_type", group: "Job preferences", label: "Employment type", question: "What type of employment are you looking for?", answer: "I prefer corp-to-corp (C2C). I skip W-2-only roles.", match: /employment type|type of employment|corp-?to-?corp|\bc2c\b|\bw-?2\b|\b1099\b|contract or full|engagement type/i },
-  { key: "willing_to_relocate", group: "Job preferences", label: "Willing to relocate", question: "Are you willing to relocate?", answer: "Yes", match: /relocat/i },
+  { key: "willing_to_relocate", group: "Job preferences", label: "Willing to relocate", question: "Are you willing to relocate?", answer: "Yes", match: /^(?![\s\S]*\b(are|do) you (currently )?(located|based|live|living|reside|residing)\b)(?=[\s\S]*relocat)/i },
   { key: "work_location", group: "Job preferences", label: "Where you can work", question: "Where can you work?", answer: "United States only.", match: /where (can|do|would) you (like to )?work|work location|preferred location|location preference|locations? (are )?you (are )?open to|geographic(al)? (locations?|areas?|regions?)/i },
   { key: "work_arrangement", group: "Job preferences", label: "Remote / hybrid / onsite", question: "Are you open to remote, hybrid or onsite work?", answer: "Yes, open to remote, hybrid or onsite (remote preferred)", match: /remote|hybrid|on-?site|in[- ]office|in the office|commut|work arrangement|workplace type/i },
   { key: "travel", group: "Job preferences", label: "Willing to travel", question: "Are you willing to travel?", answer: "Yes, some travel is fine", match: /travel/i },
@@ -161,10 +161,11 @@ export function matchAnswerKey(label: string, answers: AnswerRecord[] = []): str
   const exact = custom.find((a) => norm(a.question) === norm(text) || a.key === customAnswerKey(text));
   // "Are you legally authorized to work in the U.S. without (current or future) visa sponsorship?" asks about
   // authorization (Yes for a Green Card holder), not "do you need sponsorship" (No).
-  const authWithoutSponsor = /\bcitizen or (legally |currently )?(authori[sz]ed|eligible)\b/i.test(text) || /\b(authori[sz]ed|eligible|permitted|legally able|right)\b.{0,60}\b(without|with no|no need for|not (require|need)|free (of|from))\b.{0,40}sponsor/i.test(text) && !/^(do|will|would|does|did) (you|the candidate)\b.{0,40}\b(require|need)\b/i.test(text);
+  const authWithoutSponsor = /\bcitizen or (legally |currently )?(authori[sz]ed|eligible)\b/i.test(text) || /\b(authori[sz]ed|eligible|permitted|(legally )?able|right)\b.{0,60}\b(without|with no|no need for|not (require|need)|free (of|from))\b.{0,40}sponsor/i.test(text) && !/^(do|will|would|does|did) (you|the candidate)\b.{0,40}\b(require|need)\b/i.test(text);
   const entry = authWithoutSponsor ? MATCH_ORDER.find((e) => e.key === "work_authorization") : MATCH_ORDER.find((e) => e.match.test(text));
   // A blank custom question saved before the catalog covered it must not hide the catalog answer.
-  if (exact && (exact.answer.trim() || !entry)) return exact.key;
+  // ...except for authorization-without-sponsorship wording, where an earlier (inverted) custom answer must not win.
+  if (exact && (exact.answer.trim() || !entry) && !authWithoutSponsor) return exact.key;
   if (entry) return entry.key;
   let best: { key: string; score: number } | null = null;
   for (const a of custom) {
