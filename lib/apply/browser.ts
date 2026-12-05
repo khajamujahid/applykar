@@ -506,6 +506,11 @@ async function fieldValue(control: import("playwright-core").Locator, value: str
     const one = singleFigure(value);
     if (one) return one;
   }
+  // "A numerical answer is required" (Rippling salary questions): one plain number, never "$95,000 - $120,000".
+  if (label && /numer(ical|ic) (answer|value|response)|numbers? only|digits only|whole number/i.test(label) && /\d/.test(value) && /[^\d]/.test(value.trim())) {
+    const one = singleFigure(value);
+    if (one) return one;
+  }
   const info = await control
     .evaluate((node: Element) => {
       const el = node as HTMLInputElement;
