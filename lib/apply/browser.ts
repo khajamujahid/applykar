@@ -374,8 +374,11 @@ export async function fillControl(page: Page, id: string, value: string, label?:
   const combo = await control.evaluate((node: Element) => node.getAttribute("role") === "combobox" || node.hasAttribute("aria-autocomplete") || node.getAttribute("aria-haspopup") === "listbox").catch(() => false);
   if (combo) {
     const isInput = tag === "input";
-    // Already showing the answer: leave it.
-    if (sameChoice(await shownChoice(control), value)) return;
+    // Already showing the answer: leave it. Not for a location search box: typed text (or Rippling's resume parse) is
+    // not a picked place, and the form stays invalid until a suggestion ("New Haven, CT, USA") is chosen.
+    const placeSearch = isInput && /location|city|address|where .{0,20}(live|located|based)/i.test(label ?? "");
+    if (!placeSearch && sameChoice(await shownChoice(control), value)) return;
+    if (placeSearch && (await pickPlace(page, control, value))) return;
     // React-select style pickers: open, then choose the matching option from the list.
     await control.click({ timeout: 3_000 }).catch(() => undefined);
     // Only this picker's open list (pages keep other hidden lists, e.g. phone country codes, in the DOM).
@@ -492,6 +495,33 @@ async function typeInto(control: ReturnType<Page["locator"]>, value: string, del
   if (!clicked || !(await control.evaluate((el: Element) => el === document.activeElement).catch(() => false))) return false;
   await control.pressSequentially(value, { delay, timeout: value.length * (delay + 30) + 5_000 }).catch(() => undefined);
   return sameValue(await control.inputValue({ timeout: 2_000 }).catch(() => ""), value);
+}
+
+const US_STATES: Record<string, string> = { alabama: "AL", alaska: "AK", arizona: "AZ", arkansas: "AR", california: "CA", colorado: "CO", connecticut: "CT", delaware: "DE", florida: "FL", georgia: "GA", hawaii: "HI", idaho: "ID", illinois: "IL", indiana: "IN", iowa: "IA", kansas: "KS", kentucky: "KY", louisiana: "LA", maine: "ME", maryland: "MD", massachusetts: "MA", michigan: "MI", minnesota: "MN", mississippi: "MS", missouri: "MO", montana: "MT", nebraska: "NE", nevada: "NV", "new hampshire": "NH", "new jersey": "NJ", "new mexico": "NM", "new york": "NY", "north carolina": "NC", "north dakota": "ND", ohio: "OH", oklahoma: "OK", oregon: "OR", pennsylvania: "PA", "rhode island": "RI", "south carolina": "SC", "south dakota": "SD", tennessee: "TN", texas: "TX", utah: "UT", vermont: "VT", virginia: "VA", washington: "WA", "west virginia": "WV", wisconsin: "WI", wyoming: "WY" };
+
+/** Best place suggestion for "New Haven, Connecticut, United States": starts with the city and names the state. */
+export function pickPlaceOption(value: string, options: string[]): number {
+  const [city = "", state = ""] = value.split(",").map((p) => p.trim());
+  const abbr = US_STATES[state.toLowerCase()] ?? (state.length === 2 ? state.toUpperCase() : "");
+  const starts = options.map((o, i) => [o, i] as const).filter(([o]) => o.toLowerCase().startsWith(city.toLowerCase()) && city.length > 1);
+  const withState = starts.find(([o]) => (state && o.toLowerCase().includes(state.toLowerCase())) || (abbr && new RegExp(`\\b${abbr}\\b`).test(o)));
+  return withState ? withState[1] : !state && starts[0] ? starts[0][1] : -1;
+}
+
+/** Location search boxes (Rippling, Greenhouse): type the city key by key and click the matching place suggestion. */
+async function pickPlace(page: Page, control: ReturnType<Page["locator"]>, value: string): Promise<boolean> {
+  const city = value.split(",")[0]!.trim();
+  if (!city) return false;
+  await control.click({ timeout: 3_000 }).catch(() => undefined);
+  await control.fill("").catch(() => undefined);
+  await control.pressSequentially(city, { delay: 40 }).catch(() => undefined);
+  const opts = page.locator("[role='option']:visible");
+  const ok = await opts.filter({ hasText: city }).first().waitFor({ timeout: 8_000 }).then(() => true).catch(() => false);
+  if (!ok) return false;
+  const texts = (await opts.allInnerTexts().catch(() => [] as string[])).map((t) => t.replace(/\s+/g, " ").trim());
+  const at = pickPlaceOption(value, texts);
+  if (at < 0) return false;
+  return opts.nth(at).click({ timeout: 3_000 }).then(() => true).catch(() => false);
 }
 
 /** "$95,000–$120,000 per year (or $65/hr)" -> "95000": the first figure, for fields that only take one number. */
@@ -1060,7 +1090,16 @@ export async function fillPlanned(page: Page, plan: ApplyPlan, snap: () => Promi
             // Lever/Recruitee wrap the radio in its label (no id); fall back to the wrapping label, then the value.
             // Breezy: <input type=checkbox><span>Yes</span> with no label and value "on".
             const sibling = el.nextElementSibling && !el.nextElementSibling.querySelector("input") ? el.nextElementSibling.textContent : null;
-            return forLabel || el.closest("label")?.textContent || sibling || el.value || "";
+            if (forLabel || el.closest("label") || sibling) return forLabel || el.closest("label")?.textContent || sibling || "";
+            // Rippling: no <label>; the option text sits in a wrapper holding only this control (read-questions.js does the same).
+            let own = "";
+            let wrap: Element | null = null;
+            for (let up = el.parentElement, d = 0; up && d < 4 && up.querySelectorAll("input[type='radio'], input[type='checkbox']").length === 1; up = up.parentElement, d += 1) {
+              const t = (up.textContent || "").trim();
+              if (t && t.length < 200) { own = t; wrap = up; }
+            }
+            if (wrap) wrap.setAttribute("data-applykar-opt", "1");
+            return own || el.value || "";
           }, undefined, { timeout: 1_500 })
           .catch(() => "");
         const forLabel = optionLabel;
@@ -1076,6 +1115,11 @@ export async function fillPlanned(page: Page, plan: ApplyPlan, snap: () => Promi
           const ok = await input.check({ force: true, timeout: 5_000 }).then(() => true).catch(() => false);
           // Custom-styled boxes (Ashby) sometimes reject a direct check; click the visible label instead.
           if (!ok) await input.evaluate((node: Element) => (node.closest("label") as HTMLElement | null)?.click()).catch(() => undefined);
+          // Rippling: the native radio is aria-hidden; click the option's own wrapper (its text) instead.
+          if (!(await input.isChecked({ timeout: 1_000 }).catch(() => true))) {
+            const wrap = input.locator("xpath=ancestor::*[@data-applykar-opt='1'][1]");
+            if (await wrap.count().catch(() => 0)) await wrap.click({ timeout: 3_000 }).catch(() => wrap.click({ force: true, timeout: 2_000 }).catch(() => undefined));
+          }
           // Recruitee: the native box is hidden and labelled by a sibling div (aria-labelledby); only that div toggles it.
           if (!(await input.isChecked({ timeout: 1_000 }).catch(() => true))) {
             const labelledBy = await input.getAttribute("aria-labelledby", { timeout: 1_000 }).catch(() => null);

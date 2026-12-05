@@ -222,6 +222,13 @@ export function ruleAnswer(label: string, options: string[], saved: (key: string
   if (/smoke.?free|tobacco.?free|drug.?free|appearance|dress code|piercing|tattoo/i.test(q) && /polic|abide|agree|comply|acknowledg|able to/i.test(q)) return { leave: true, reason: "employer policy acknowledgment" };
   // B5: consent to texts, data processing, background checks, call recording.
   if (/background (check|screen|investigation)/i.test(q) && /authori[sz]|agree|consent|acknowledg|permission/i.test(q)) return { leave: true, reason: "background check consent" };
+  // Text-message updates opt-in with an explicit "No - I do not consent" choice (Rippling disables Apply until one is
+  // picked): use his saved text-message consent, else No (never opted in by default).
+  if (/text messag|\bsms\b|receive texts/i.test(q) && opts.length >= 2) {
+    const no = opts.find((o) => /\b(do not|don'?t) (consent|agree|wish|want)/i.test(o));
+    const yes = opts.find((o) => o !== no && (/^yes\b/i.test(o.trim()) || /^i (consent|agree)/i.test(o.trim())));
+    if (no && yes) return { value: /^yes\b/i.test((saved("sms_consent") ?? "").trim()) ? yes : no };
+  }
   if (/\bconsent\b|text messag|\bsms\b|receive texts|opt.?in to (text|messages)|record(ing|ed)? (of )?(the |this |your )?(interview|call|conversation)|(interview|call)s? (may|will) be recorded/i.test(q)) return agreeOr("consent with no clear agree option");
   if (/privacy (notice|policy|statement)/i.test(q) && /read|agree|acknowledg|accept|understand/i.test(q)) return agreeOr("privacy notice with no clear agree option");
   if (/background (check|screen|investigation)/i.test(q) && /authori[sz]|agree|consent|acknowledg|permission/i.test(q)) return { leave: true, reason: "background check consent" };

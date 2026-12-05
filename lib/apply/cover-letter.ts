@@ -54,27 +54,34 @@ export function textToPdf(text: string): Buffer {
 
 /** Attach a generated cover letter PDF to an empty *required* "Cover letter" file box. Returns the filename or null. */
 export async function uploadRequiredCoverLetter(page: Page, input: Parameters<typeof coverLetterText>[0]): Promise<string | null> {
-  const boxes = page.locator("input[type='file']");
-  const n = Math.min(await boxes.count().catch(() => 0), 10);
-  for (let i = 0; i < n; i++) {
-    const box = boxes.nth(i);
-    const info = await box.evaluate((el: HTMLInputElement) => {
-      let node: HTMLElement | null = el;
-      let label = "";
-      for (let d = 0; d < 5 && node; d++, node = node.parentElement) {
-        label = (node.innerText || "").trim();
-        if (label.length > 4) break;
+  // Find the "Cover letter*" label, then the nearest ancestor that holds a file input (and not the résumé's).
+  const found = await page.evaluate(() => {
+    const labels = [...document.querySelectorAll("label, legend, span, div, p, h3, h4")].filter((el) => /^\s*cover\s*letter\s*(\*|\(required\))?\s*$/i.test((el as HTMLElement).innerText || ""));
+    for (const lab of labels) {
+      const text = ((lab as HTMLElement).innerText || "").trim();
+      let node: Element | null = lab;
+      for (let d = 0; d < 6 && node; d++, node = node.parentElement) {
+        const boxes = node.querySelectorAll("input[type=file]");
+        if (!boxes.length) continue;
+        if (boxes.length > 1 || /r[ée]sum[ée]|\bcv\b/i.test(((node as HTMLElement).innerText || "").replace(/cover\s*letter/gi, ""))) break;
+        const box = boxes[0] as HTMLInputElement;
+        const wrapper = ((node as HTMLElement).innerText || "").replace(/\s+/g, " ");
+        const required = /\*|\(required\)/.test(text) || box.required || box.getAttribute("aria-required") === "true";
+        // Already attached: the wrapper shows a filename (Rippling clears input.files after reading it).
+        const attached = (box.files?.length ?? 0) > 0 || /\w\.(pdf|docx?)\b/i.test(wrapper);
+        if (attached) return null;
+        if (!required) break;
+        box.setAttribute("data-applykar-cover", "1");
+        return true;
       }
-      return { empty: !el.files || el.files.length === 0, required: el.required || el.getAttribute("aria-required") === "true", label: label.slice(0, 200) };
-    }).catch(() => null);
-    if (!info?.empty || !/cover\s*letter/i.test(info.label)) continue;
-    if (!info.required && !/cover\s*letter\s*\*|\*\s*cover\s*letter|cover letter \(required\)/i.test(info.label)) continue;
-    const dir = path.join(os.tmpdir(), "applykar", "cover");
-    await mkdir(dir, { recursive: true });
-    const file = path.join(dir, `Cover_Letter_${input.name.replace(/[^\w]+/g, "_")}.pdf`);
-    await writeFile(file, textToPdf(coverLetterText(input)));
-    const ok = await box.setInputFiles(file, { timeout: 8_000 }).then(() => true).catch(() => false);
-    if (ok) return path.basename(file);
-  }
-  return null;
+    }
+    return null;
+  }).catch(() => null);
+  if (!found) return null;
+  const dir = path.join(os.tmpdir(), "applykar", "cover");
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, `Cover_Letter_${input.name.replace(/[^\w]+/g, "_")}.pdf`);
+  await writeFile(file, textToPdf(coverLetterText(input)));
+  const ok = await page.locator("input[type=file][data-applykar-cover='1']").first().setInputFiles(file, { timeout: 8_000 }).then(() => true).catch(() => false);
+  return ok ? path.basename(file) : null;
 }

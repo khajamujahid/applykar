@@ -154,6 +154,14 @@ function skillCorpus(ctx: AutoContext): string {
   return /\bML\b|mlops|tensorflow|pytorch|scikit-learn|sagemaker/i.test(base) ? `${base}\nmachine learning, machine learning models, model training, model deployment, machine learning workflows` : base;
 }
 
+/** His certifications: the parsed list, else the lines under a CERTIFICATIONS heading in the resume text. */
+export function resumeCertifications(ctx: AutoContext): string[] {
+  const parsed = (ctx.resume?.certifications ?? []).map((c) => c.name).filter(Boolean) as string[];
+  if (parsed.length) return parsed;
+  const m = /\n\s*CERTIFICATIONS?[^\n]*\n([\s\S]*?)(\n\s*[A-Z][A-Z &]{3,}\n|$)/.exec(ctx.resumeText);
+  return m ? m[1]!.split("\n").map((l) => l.replace(/^[\s•*\-–]+/, "").replace(/\s+-\s+[A-Za-z]+$/, "").trim()).filter((l) => l.length > 3) : [];
+}
+
 /** Total years: the resume's own "N+ years" claim if present, else the sum of dated roles. */
 export function totalYears(ctx: AutoContext): number | null {
   const stated = ctx.resumeText.match(/(\d{1,2})\+?\s*(?:years|yrs)/i);
@@ -329,6 +337,23 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     return corpus.match(new RegExp(`(?<![A-Za-z0-9])${esc}(?![A-Za-z0-9])`, "i"))?.[0] ?? t;
   }))];
 
+  // "Do you hold / have certification with AWS or GCP?": answer only from his real certifications (never from skills).
+  if (/certifi(ed|cation)|certificates?\b/i.test(q) && !/certify|attest/i.test(q) && /\b(do|does|have|hold|are) you\b|\bif so\b|which cert|any cert/i.test(q)) {
+    const certs = resumeCertifications(ctx);
+    const vendors = q.match(/\b(aws|amazon|gcp|google cloud|azure|microsoft|oracle|oci|salesforce|kubernetes|cka|ckad|pmp|cissp|comptia|security\+|databricks|snowflake|terraform|hashicorp|scrum|itil|cisco|ccna)\b/gi) ?? [];
+    const asked = [...new Set(vendors.map((v) => v.toLowerCase()))];
+    const alias = (v: string) => (v === "gcp" || v === "google cloud" ? /\b(gcp|google cloud)\b/i : v === "aws" || v === "amazon" ? /\b(aws|amazon web services)\b/i : v === "oci" || v === "oracle" ? /\b(oci|oracle)\b/i : v === "azure" || v === "microsoft" ? /\b(azure|microsoft)\b/i : new RegExp(`\\b${v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i"));
+    const held = asked.length ? certs.filter((c) => asked.some((v) => alias(v).test(c))) : certs;
+    const yes = held.length > 0;
+    if (options.length) {
+      if (options.every((o) => /^(yes|no)/i.test(o.trim()) || !o.trim())) return pick(yes ? "Yes" : "No");
+      if (!yes) return options.find((o) => /^(none|no\b|n\/?a|not applicable)/i.test(o.trim())) ?? null;
+      return options.find((o) => held.some((c) => mentions(c, o.trim()) || mentions(o, c))) ?? null;
+    }
+    if (yes) return yesNoStart(q) ? `Yes - ${held.join(", ")}` : held.join(", ");
+    if (asked.length && certs.length) return `No ${asked.map((v) => v.toUpperCase()).join("/")} certification. I hold: ${certs.join(", ")}.`;
+    return yesNoStart(q) ? "No" : "None";
+  }
   const current = ctx.resume?.workExperience?.[0];
   // Worked here before? Yes only when the named company is one of his resume employers.
   if (/(currently|previously|ever|before)[^?]{0,25}\b(worked|employed|been employed)\s+(at|for|by|with)\b|previously (been )?(employed|worked)/i.test(q)) {

@@ -43,3 +43,23 @@ test("ML pipelines / SageMaker on the resume answers machine-learning yes/no que
   expect(autoAnswer("Understanding of machine learning workflows, model training, and deployment in cloud environments?", ["Yes", "No"], ctx, "choice")).toBe("Yes");
   expect(autoAnswer("5. Do you have hands-on experience developing and deploying Machine Learning models?", ["Yes", "No"], ctx, "choice")).toBe("Yes");
 });
+
+test("certification questions use only real certifications", async () => {
+  const { autoAnswer } = await import("@/lib/profile/auto-answer");
+  const ctx = { resumeText: "SKILLS\nAWS, GCP, Azure\nCERTIFICATIONS & ACHIEVEMENTS\n• Oracle Cloud Infrastructure Multicloud Architect - Oracle\n• OCI AI & Data Platform - Oracle\n", resume: null };
+  expect(autoAnswer("Do you have certification with GCP or AWS? If so, which certification?", [], ctx)).toMatch(/^No AWS\/GCP certification|^No GCP\/AWS certification/);
+  expect(autoAnswer("Do you currently hold an AWS Certified Solutions Architect – Professional certification?", ["Yes", "No"], ctx, "choice")).toBe("No");
+  expect(autoAnswer("Do you hold an Oracle Cloud certification?", ["Yes", "No"], ctx, "choice")).toBe("Yes");
+});
+
+test("place suggestion picks the city in his state", async () => {
+  const { pickPlaceOption } = await import("@/lib/apply/browser");
+  expect(pickPlaceOption("New Haven, Connecticut, United States", ["New Haven, IN, USA", "New Haven, CT, USA", "Ansonia, CT, USA"])).toBe(1);
+  expect(pickPlaceOption("New Haven, Connecticut, United States", ["Ansonia, CT, USA"])).toBe(-1);
+});
+
+test("SMS opt-in radio picks No", async () => {
+  const { ruleAnswer } = await import("@/lib/profile/rules");
+  expect(ruleAnswer("Check Yes or No to indicate your agreement to receive text message updates from Mod Op regarding your job application.", ["Yes - I consent to receiving text messages", "No - I do not consent to receiving text messages"], () => null)).toEqual({ value: "No - I do not consent to receiving text messages" });
+  expect(ruleAnswer("Check Yes or No to indicate your agreement to receive text message updates.", ["Yes - I consent to receiving text messages", "No - I do not consent to receiving text messages"], (k) => (k === "sms_consent" ? "Yes" : null))).toEqual({ value: "Yes - I consent to receiving text messages" });
+});
