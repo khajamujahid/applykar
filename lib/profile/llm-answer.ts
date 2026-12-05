@@ -6,7 +6,7 @@
  */
 import { chat, type ChatResult } from "@/lib/ai/gateway";
 import { cleanQuestion, matchOption } from "@/lib/profile/answer-catalog";
-import { PERSONAL_ARTIFACT_RE, SENSITIVE_RE, WHY_COMPANY_RE, type AutoContext } from "@/lib/profile/auto-answer";
+import { HARD_SENSITIVE_RE, CONSENT_RE, PERSONAL_ARTIFACT_RE, WHY_COMPANY_RE, type AutoContext } from "@/lib/profile/auto-answer";
 import type { ApplyPlan, FormQuestion, PlannedAnswer } from "@/lib/apply/plan";
 import { CAPTCHA_MISSING } from "@/lib/apply/challenge";
 
@@ -28,26 +28,32 @@ const PERSONAL_FIELD_RE =
 export function llmEligible(question: Pick<FormQuestion, "label" | "kind">): boolean {
   const label = cleanQuestion(question.label);
   if (!label || label.length < 3 || question.kind === "file" || /password/i.test(label)) return false;
-  return !(SENSITIVE_RE.test(label) || PERSONAL_ARTIFACT_RE.test(label) || LLM_SKIP_RE.test(label) || PERSONAL_FIELD_RE.test(label) || /captcha|human|robot/i.test(label));
+  return !(HARD_SENSITIVE_RE.test(label) || CONSENT_RE.test(label) || PERSONAL_ARTIFACT_RE.test(label) || LLM_SKIP_RE.test(label) || PERSONAL_FIELD_RE.test(label) || /captcha|human|robot/i.test(label));
 }
 
 const SYSTEM = [
   "You fill in job-application screening questions for one candidate.",
-  "Use ONLY facts stated in the RESUME and the JOB DESCRIPTION provided. Never invent employers, job titles, degrees, certifications, clearances, visa or work-authorization status, salaries, dates, numbers or tools that are not in the resume.",
+  "Use ONLY facts stated in the RESUME and the JOB DESCRIPTION provided. Never invent employers, job titles, degrees, certifications, clearances, visa or work-authorization status, citizenship, salaries, dates, numbers or tools that are not in the resume.",
+  "You SHOULD infer non-sensitive professional dropdowns from the resume's roles, dates and skills: years-of-experience bands, seniority / level (e.g. Mid-level, Senior), primary domain or track, company size or industry of past employers, and familiarity with tools the resume names. Pick the closest truthful option.",
   "If the resume does not support an answer, return null for that question.",
   "Free-text answers: 2-4 sentences, first person, plain professional English, no greetings or sign-offs.",
-  "When a question lists options, the answer must be exactly one of those options (copied verbatim) or null.",
-  'Reply with JSON only: {"answers":[{"i":<question index>,"answer":<string or null>}]}',
+  'Questions with "options" list numbered choices: answer with the option NUMBER in "option" (an integer) or null. Never retype option text.',
+  'Reply with JSON only: {"answers":[{"i":<question index>,"answer":<string or null>,"option":<integer or null>}]}',
 ].join(" ");
 
-function parseAnswers(content: string): { i: number; answer: string | null }[] {
+type RawAnswer = { i: number; answer: string | null; option: number | null };
+
+export function parseAnswers(content: string): RawAnswer[] {
   const text = content.trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "");
   try {
     const body = JSON.parse(text) as { answers?: unknown };
     if (!Array.isArray(body.answers)) return [];
     return body.answers
-      .filter((a): a is { i: number; answer: unknown } => typeof a === "object" && a !== null && typeof (a as { i?: unknown }).i === "number")
-      .map((a) => ({ i: a.i, answer: typeof a.answer === "string" ? a.answer : null }));
+      .filter((a): a is { i: number; answer?: unknown; option?: unknown } => typeof a === "object" && a !== null && typeof (a as { i?: unknown }).i === "number")
+      .map((a) => {
+        const opt = typeof a.option === "number" ? a.option : typeof a.option === "string" && /^\d+$/.test(a.option.trim()) ? Number(a.option) : null;
+        return { i: a.i, answer: typeof a.answer === "string" ? a.answer : typeof a.answer === "number" ? String(a.answer) : null, option: opt };
+      });
   } catch {
     return [];
   }
@@ -67,32 +73,63 @@ export function acceptLlmAnswer(question: LlmQuestion, answer: string | null | u
   return value.slice(0, 1500);
 }
 
+/** Choice questions: the returned index wins (no paraphrase drops); a bare number in "answer" counts too; else text match. */
+export function resolveLlmAnswer(question: LlmQuestion, raw: Pick<RawAnswer, "answer" | "option">): string | null {
+  if (question.options.length) {
+    const idx = raw.option ?? (raw.answer != null && /^\s*\d{1,2}\s*$/.test(raw.answer) && !question.options.some((o) => o.trim() === raw.answer!.trim()) ? Number(raw.answer) : null);
+    if (idx != null) return Number.isInteger(idx) && idx >= 0 && idx < question.options.length ? question.options[idx]! : null;
+  }
+  return acceptLlmAnswer(question, raw.answer);
+}
+
+/** Per-call stats (no prompt, answer or key text). */
+export type LlmStats = { askedCount: number; answeredCount: number; droppedOptionMismatch: number; nullCount: number; errorCode: string | null; latencyMs: number; model: string | null };
+
 /** One batched gateway call for the given questions. Returns accepted answers keyed by question id; {} on any failure. */
 export async function draftAnswersWithLlm(
   questions: LlmQuestion[],
   ctx: LlmContext,
-  deps: { chat: (...args: Parameters<typeof chat>) => Promise<ChatResult> } = { chat },
+  deps: { chat: (...args: Parameters<typeof chat>) => Promise<ChatResult>; onStats?: (stats: LlmStats) => void } = { chat },
 ): Promise<Record<string, string>> {
   const list = questions.filter((q) => llmEligible(q)).slice(0, 25);
   if (!list.length || !ctx.resumeText.trim()) return {};
   const payload = {
     job: { title: ctx.job?.title ?? "", company: ctx.job?.companyName ?? "" },
-    questions: list.map((q, i) => ({ i, question: cleanQuestion(q.label), ...(q.options.length ? { options: q.options.slice(0, 40) } : {}) })),
+    questions: list.map((q, i) => ({ i, question: cleanQuestion(q.label), ...(q.options.length ? { options: q.options.slice(0, 40).map((text, n) => ({ n, text })) } : {}) })),
   };
   const user = `RESUME:\n${ctx.resumeText.slice(0, 12_000)}\n\nJOB DESCRIPTION:\n${(ctx.jobDescription ?? "").slice(0, 6_000) || "(not available)"}\n\nQUESTIONS (JSON):\n${JSON.stringify(payload)}`;
+  const started = Date.now();
+  const stats: LlmStats = { askedCount: list.length, answeredCount: 0, droppedOptionMismatch: 0, nullCount: 0, errorCode: null, latencyMs: 0, model: null };
+  const finish = (out: Record<string, string>) => {
+    stats.latencyMs = Date.now() - started;
+    stats.answeredCount = Object.keys(out).length;
+    console.log(JSON.stringify({ evt: "llm_form_qa", ...stats }));
+    try { deps.onStats?.(stats); } catch { /* logging must never break the apply */ }
+    return out;
+  };
   try {
-    const result = await deps.chat([{ role: "system", content: SYSTEM }, { role: "user", content: user }], { json: true, timeoutMs: 20_000 });
-    if (!result.ok) return {};
+    const result = await deps.chat([{ role: "system", content: SYSTEM }, { role: "user", content: user }], { json: true, timeoutMs: 25_000, purpose: "form_qa" });
+    if (!result.ok) {
+      stats.errorCode = result.code;
+      return finish({});
+    }
+    stats.model = result.model;
+    const parsed = parseAnswers(result.content);
+    if (!parsed.length && result.content.trim()) stats.errorCode = "bad_json";
     const out: Record<string, string> = {};
-    for (const a of parseAnswers(result.content)) {
+    for (const a of parsed) {
       const q = list[a.i];
       if (!q || q.id in out) continue;
-      const value = acceptLlmAnswer(q, a.answer);
+      if (a.answer == null && a.option == null) { stats.nullCount += 1; continue; }
+      const value = resolveLlmAnswer(q, a);
       if (value) out[q.id] = value;
+      else if (q.options.length) stats.droppedOptionMismatch += 1;
+      else stats.nullCount += 1;
     }
-    return out;
+    return finish(out);
   } catch {
-    return {};
+    stats.errorCode = "exception";
+    return finish({});
   }
 }
 

@@ -8,10 +8,10 @@ import { addCustomAnswerAction, deleteCustomAnswerAction, newProfileAction, save
 
 type ProfileCard = { id: string; name: string; resumeFilename: string | null; years: number | null; tags: string[]; isDefault: boolean };
 type Selected = { id: string; name: string; titles: string; locations: string; salary: string; years: number | null; resumeFilename: string | null; structured: boolean };
-type SavedItem = { key: string; question: string; answer: string; label: string; group: string; custom: boolean; auto?: boolean; source?: string | null };
+type SavedItem = { key: string; question: string; answer: string; label: string; group: string; custom: boolean; auto?: boolean; source?: string | null; blocking?: number };
 type Personal = { name: string; email: string; phone: string; linkedin: string; location: string; remote: string; jobType: string };
 
-export function ProfilesScreen({ profiles, max, selected, personal, answers }: { profiles: ProfileCard[]; max: number; selected: Selected; personal: Personal; answers: SavedItem[] }) {
+export function ProfilesScreen({ profiles, max, selected, personal, answers, topMissing = [] }: { profiles: ProfileCard[]; max: number; selected: Selected; personal: Personal; answers: SavedItem[]; topMissing?: { question: string; count: number }[] }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [notice, setNotice] = useState<string | null>(null);
@@ -115,7 +115,7 @@ export function ProfilesScreen({ profiles, max, selected, personal, answers }: {
           </div>
         </form>
 
-        <SavedAnswers profileId={selected.id} answers={answers} />
+        <SavedAnswers profileId={selected.id} answers={answers} topMissing={topMissing} />
       </div>
     </div>
   );
@@ -123,14 +123,14 @@ export function ProfilesScreen({ profiles, max, selected, personal, answers }: {
 
 const GROUP_ORDER = ["Contact", "Work eligibility", "Job preferences", "Background", "Education", "Voluntary disclosures (EEO)", "Custom questions"];
 
-function SavedAnswers({ profileId, answers }: { profileId: string; answers: SavedItem[] }) {
+function SavedAnswers({ profileId, answers, topMissing = [] }: { profileId: string; answers: SavedItem[]; topMissing?: { question: string; count: number }[] }) {
   const router = useRouter();
   const [filter, setFilter] = useState<"all" | "blank">("all");
   const [q, setQ] = useState("");
   const [a, setA] = useState("");
   const [pending, start] = useTransition();
   const blank = answers.filter((x) => !x.answer.trim()).length;
-  const shown = filter === "blank" ? answers.filter((x) => !x.answer.trim()) : answers;
+  const shown = filter === "blank" ? answers.filter((x) => !x.answer.trim()).sort((x, y) => (y.blocking ?? 0) - (x.blocking ?? 0)) : answers;
   const groups = GROUP_ORDER.map((g) => ({ g, items: shown.filter((x) => x.group === g) })).filter((x) => x.items.length);
   return (
     <div id="saved-answers" className="mt-5 rounded-xl border border-border p-5">
@@ -144,6 +144,17 @@ function SavedAnswers({ profileId, answers }: { profileId: string; answers: Save
           <button type="button" onClick={() => setFilter("blank")} className={`rounded-md px-3 py-1 ${filter === "blank" ? "bg-primary text-white" : ""}`}>Needs answer ({blank})</button>
         </div>
       </div>
+      {topMissing.length ? (
+        <div className="mt-3 rounded-lg border border-[#f0c36d] bg-[#fffbf1] p-3 text-[12.5px]">
+          <p className="font-semibold text-[#7a4b00]">Answer once: top questions blocking applications (last 14 days)</p>
+          <ol className="mt-1.5 list-decimal space-y-0.5 pl-5 text-[#3f3e55]">
+            {topMissing.map((m) => (
+              <li key={m.question}><span className="font-medium">{m.question}</span> <span className="text-muted-foreground">· {m.count} job{m.count === 1 ? "" : "s"}</span></li>
+            ))}
+          </ol>
+          <p className="mt-1.5 text-muted-foreground">Fill these in &quot;Needs answer&quot; below (or add them with &quot;Add a question&quot;). Clearance and citizenship questions are never guessed and stay per job.</p>
+        </div>
+      ) : null}
       {groups.map(({ g, items }) => (
         <div key={g} className="mt-4">
           <h3 className="mb-2 text-[12px] font-semibold uppercase tracking-wide text-[#6b6a80]">{g}</h3>
@@ -212,6 +223,7 @@ function SavedAnswer({ item, profileId }: { item: SavedItem; profileId: string }
       ) : (
         <span className={`min-w-0 flex-1 truncate ${empty ? "italic text-[#b07a12]" : ""}`}>{empty ? "Needs answer" : value}</span>
       )}
+      {empty && !editing && item.blocking ? <span className="shrink-0 rounded bg-[#fde7c2] px-1.5 py-0.5 text-[10.5px] font-medium text-[#7a4b00]" title="Recent applications stopped on this question">Blocks {item.blocking}</span> : null}
       {item.auto && !editing && !empty ? <span className="shrink-0 rounded bg-[#efeafe] px-1.5 py-0.5 text-[10.5px] font-medium text-[#4a3bd4]" title={item.source === "auto_llm" ? "Drafted by AI from your resume and the job description during an application. Edit to make it yours." : "Drafted from your resume during an application. Edit to make it yours."}>{item.source === "auto_llm" ? "Auto (AI)" : "Auto from resume"}</span> : null}
       <button type="button" aria-label={editing ? "Save answer" : "Edit answer"} onClick={() => (editing ? save() : setEditing(true))} className="shrink-0 rounded p-1 text-[#3f3e55] hover:bg-muted">
         {pending ? <Loader2 className="size-3.5 animate-spin" /> : editing ? <Check className="size-3.5" /> : <Pencil className="size-3.5" />}

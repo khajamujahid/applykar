@@ -2,12 +2,13 @@ import { and, eq, or, sql } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import { applications, jobDetails, jobs, profiles } from "@/lib/db/schema";
 import { captureJob, type CapturedJobInput } from "@/lib/extension/capture";
-import { autoAnswer, SENSITIVE_RE, type AutoContext } from "@/lib/profile/auto-answer";
-import { cleanQuestion } from "@/lib/profile/answer-catalog";
+import { autoAnswer, sensitiveTier, type AutoContext } from "@/lib/profile/auto-answer";
+import { cleanQuestion, matchAnswerKey, matchOption } from "@/lib/profile/answer-catalog";
+import type { AnswerRecord } from "@/lib/domain";
 import { draftAnswersWithLlm, llmEligible, LLM_SOURCE, persistableAnswer, type LlmQuestion } from "@/lib/profile/llm-answer";
 import { parseResumeText } from "@/lib/resume/parse-text";
 import type { ResumeData } from "@/lib/resume/types";
-import { getProfile, saveAutoAnswers } from "@/lib/services/profiles";
+import { getAnswers, getProfile, saveAutoAnswers } from "@/lib/services/profiles";
 import type { chat } from "@/lib/ai/gateway";
 
 const DONE = ["applied", "interview", "offer", "rejected"];
@@ -125,9 +126,9 @@ async function originalAvailable(profileId: string): Promise<"original" | "none"
 
 export type FormQuestionInput = { label: string; options?: string[]; kind?: "text" | "choice"; required?: boolean };
 export type AnswerOutcome = {
-  answers: { label: string; answer: string; source: "resume" | "ai" }[];
+  answers: { label: string; answer: string; source: "resume" | "ai" | "saved" }[];
   /** Questions only Khaja can answer (sensitive, personal, or nothing in his resume supports it). */
-  flagged: { label: string; reason: "sensitive" | "needs_you" }[];
+  flagged: { label: string; reason: "sensitive" | "consent" | "needs_you" }[];
   ai: "ok" | "unavailable" | "not_needed";
 };
 
@@ -145,19 +146,35 @@ export function cleanQuestions(input: unknown): FormQuestionInput[] {
   return out;
 }
 
+/** A consent-tier question answered from his saved answer for the matching catalog key (sms_consent, privacy_consent, …). */
+export function consentAnswer(label: string, options: string[], saved: AnswerRecord[]): string | null {
+  const key = matchAnswerKey(label, saved);
+  const value = key ? saved.find((a) => a.key === key)?.answer?.trim() : "";
+  if (!value) return null;
+  return options.length ? matchOption(value, options) : value;
+}
+
 /**
  * Splits the unanswered questions three ways: answered from the resume rules, left for the AI (required, nothing sensitive),
  * and flagged for Khaja (sensitive, or required with nothing in his resume to support an answer). Pure; no network or DB.
  */
-export function triageQuestions(questions: FormQuestionInput[], ctx: AutoContext) {
+export function triageQuestions(questions: FormQuestionInput[], ctx: AutoContext, saved: AnswerRecord[] = []) {
   const answers: AnswerOutcome["answers"] = [];
   const flagged: AnswerOutcome["flagged"] = [];
   const forAi: LlmQuestion[] = [];
   for (const q of questions) {
     const kind = q.kind ?? "text";
     const options = q.options ?? [];
-    if (SENSITIVE_RE.test(q.label)) {
+    const tier = sensitiveTier(q.label);
+    if (tier === "hard") {
       flagged.push({ label: q.label, reason: "sensitive" });
+      continue;
+    }
+    if (tier === "consent") {
+      // Consent tier: only his explicit saved answer (Settings / Profiles), never the resume drafter or the AI.
+      const value = consentAnswer(q.label, options, saved);
+      if (value) answers.push({ label: q.label, answer: value, source: "saved" });
+      else flagged.push({ label: q.label, reason: "consent" });
       continue;
     }
     const value = autoAnswer(q.label, options, ctx, kind);
@@ -188,7 +205,8 @@ export async function answerQuestions(
   const stored = row?.resumeData as ResumeData | null;
   const base = stored?.personalInformation ? stored : parseResumeText(resumeText);
   const ctx: AutoContext = { resumeText, resume: base, job: job ? { title: job.title, companyName: job.companyName } : null, skills: profile?.skills ?? [] };
-  const { answers, flagged, forAi } = triageQuestions(questions, ctx);
+  const saved = (await getAnswers(app.profileId).catch(() => [])) as AnswerRecord[];
+  const { answers, flagged, forAi } = triageQuestions(questions, ctx, saved);
   let ai: AnswerOutcome["ai"] = "not_needed";
   if (forAi.length) {
     let failed = false;

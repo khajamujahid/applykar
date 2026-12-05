@@ -22,8 +22,29 @@ export type AutoContext = {
   skills?: string[];
 };
 
-export const SENSITIVE_RE =
-  /social security|\bssn\b|\bsin number|tax id|\bitin\b|signature|\be-?sign\b|sign (here|below)|attest|under penalty|certify that|driver'?s licen[cs]e (number|no)|passport (number|no)|bank (account|details|info)|routing (number|no)|account number|credit card|national id|alien (registration )?number|a-?number|\bconsent\b|\bsms\b|text messag|privacy (policy|notice|statement|act)|\bccpa\b|california (consumer )?privacy|\b(call|interview|session)s? (may be |will be )?record|record(ed|ing) (of )?(this|the|our|your) (call|interview|conversation)|background (check|screen|investigation)|essential functions|reasonable accommodation|disabilit/i;
+/**
+ * Hard-sensitive: never guessed by rules, the resume drafter or the LLM. Only a saved answer he typed himself can fill
+ * these (ID numbers, bank details, signatures/attestations, passwords, clearance, citizenship / nationality, export control).
+ */
+export const HARD_SENSITIVE_RE =
+  /social security|\bssn\b|\bsin number|tax id|\bitin\b|\btin\b|signature|\be-?sign\b|sign (here|below)|attest|under penalty|perjury|certify that|driver'?s licen[cs]e (number|no)|passport|bank (account|details|info)|routing (number|no)|account number|credit card|national id|alien (registration )?number|a-?number|password|passcode|security clearance|\bclearance\b|ts\s*\/\s*sci|top secret|polygraph|citizen(ship)?\b|nationality|country of (birth|citizenship)|\bitar\b|export (control|regulations?|administration)|\bu\.?s\.? person\b/i;
+
+/**
+ * Consent tier: answered only from his explicit saved answers in Settings/Profiles (sms_consent, privacy_consent,
+ * background_check_consent, essential_functions) or the approved plain-agreement rules; never guessed by the LLM.
+ */
+export const CONSENT_RE =
+  /\bconsent\b|\bsms\b|text messag|privacy (policy|notice|statement|act)|\bccpa\b|california (consumer )?privacy|\b(call|interview|session)s? (may be |will be )?record|record(ed|ing) (of )?(this|the|our|your) (call|interview|conversation)|background (check|screen|investigation)|essential functions|reasonable accommodation|disabilit/i;
+
+/** Either tier (kept for callers that only need "not for the drafter / LLM"). */
+export const SENSITIVE_RE = new RegExp(`${HARD_SENSITIVE_RE.source}|${CONSENT_RE.source}`, "i");
+
+export type SensitiveTier = "hard" | "consent" | null;
+export function sensitiveTier(label: string): SensitiveTier {
+  if (HARD_SENSITIVE_RE.test(label)) return "hard";
+  if (CONSENT_RE.test(label)) return "consent";
+  return null;
+}
 
 export const PERSONAL_ARTIFACT_RE =
   /paste .{0,40}\b(lines|instructions|prompt|file|config)|claude\.md|agents\.md|cursor rules|system prompt|instructions you give (your )?(coding )?(agents?|ai)|(open|visit|try|use|test) [\w.-]+\.(com|io|app|ai|co)\b.{0,80}\b(phone|browser|device)|which (phone|browser|device)|what did the ai do|worst thing you had to fix|(attach|upload|include) (a |your )?(screenshot|recording|video|file)|record (a|your) (video|loom|screen)/i;
@@ -236,9 +257,19 @@ export function disciplineFallback(options: string[]): string | null {
   return find(/data science/i) ?? find(/computer science/i) ?? find(/information|engineering|mathematic|statistic/i) ?? find(/^other\b/i) ?? null;
 }
 
+/** "Do you have / hold an active security clearance?" (status), not "can you obtain one" or anything about citizenship. */
+export function clearanceStatusQuestion(q: string): boolean {
+  if (!/clearance/i.test(q) || /obtain|eligib|able to|willing|ability|sponsor|citizen|nationality|passport|password|ssn|social security/i.test(q)) return false;
+  return /\b(do|does|are|if) you (currently )?(have|hold|possess)|\b(active|current|existing)\b[^?]{0,30}clearance|clearance (level|status)|^(security )?clearance\b/i.test(q);
+}
+
 export function autoAnswer(label: string, options: string[], ctx: AutoContext, kind: "text" | "choice" = "text"): string | null {
   const q = normalizeSkills(label.trim());
-  if (!q || SENSITIVE_RE.test(q)) return null;
+  if (!q) return null;
+  // Clearance *status* ("Do you hold an active clearance?") is a fact from the resume (none stated -> None). Eligibility
+  // ("able to obtain", "willing") and citizenship are hard-sensitive and never guessed.
+  const clearanceStatus = clearanceStatusQuestion(q);
+  if (SENSITIVE_RE.test(q) && !clearanceStatus) return null;
   // Things only he can supply: his own agent instruction files, a screenshot, a hands-on test of the company's app, or a
   // first-hand account of using an AI tool on a personal project. Resume bullets would be a made-up answer, so he answers.
   if (PERSONAL_ARTIFACT_RE.test(q)) return null;
@@ -377,7 +408,7 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     return options.find((o) => /as (much as )?(needed|required)|whatever|any amount/i.test(o)) ?? options.find((o) => /^yes/i.test(o.trim())) ?? options.find((o) => !/never|prefer not|^no\b|none|0%/i.test(o)) ?? null;
   }
   // Security clearance: only claim one the resume states.
-  if (/clearance/i.test(q) && !/clearance/i.test(corpus)) {
+  if (clearanceStatus && !/clearance/i.test(corpus)) {
     const none = options.find((o) => /^(none|n\/?a|not applicable|no( clearance)?|i do not have)/i.test(o.trim()));
     if (options.length) return none ?? (options.some((o) => /^no$/i.test(o.trim())) ? pick("No") : null);
     return yesNoStart(q) ? "No" : "None";

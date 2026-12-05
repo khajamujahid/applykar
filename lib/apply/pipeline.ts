@@ -21,7 +21,8 @@ import { mailWaiter } from "@/lib/apply/mail-wait";
 import { OWNER_NAME } from "@/lib/profile/defaults";
 import { getAnswers, getProfile, rememberQuestions, saveAutoAnswers } from "@/lib/services/profiles";
 import { autoAnswer, NON_ENGLISH_MISSING, totalYears, type AutoContext } from "@/lib/profile/auto-answer";
-import { draftAnswersWithLlm, LLM_SOURCE, persistableAnswer } from "@/lib/profile/llm-answer";
+import { draftAnswersWithLlm, LLM_SOURCE, persistableAnswer, type LlmStats } from "@/lib/profile/llm-answer";
+import { chat } from "@/lib/ai/gateway";
 import { parseResumeText, validateTailored } from "@/lib/resume/parse-text";
 import { tailorResume } from "@/lib/resume/tailor";
 import { resumePdf } from "@/lib/resume/pdf";
@@ -37,6 +38,11 @@ async function addEvent(id: string, kind: string, text: string, patch: Partial<t
     .update(applications)
     .set({ ...patch, events: sql`${applications.events} || ${JSON.stringify([event])}::jsonb`, updatedAt: new Date() })
     .where(eq(applications.id, id));
+}
+
+/** One application event per AI call: counts, error code, latency, model. No prompts, answers or keys. */
+export function llmStatsText(st: LlmStats): string {
+  return `AI call: asked ${st.askedCount}, answered ${st.answeredCount}, dropped ${st.droppedOptionMismatch} (option mismatch), null ${st.nullCount}${st.errorCode ? `, error ${st.errorCode}` : ""}, ${st.latencyMs} ms${st.model ? `, ${st.model}` : ""}`;
 }
 
 export async function getSettings() {
@@ -125,16 +131,59 @@ export function proofNoteFor(result: { proofNote?: string | null; error?: string
 
 /** ATSs whose flows run longer than Vercel's 300s function limit: on Vercel they stay queued for the GitHub apply worker. */
 export const WORKER_ONLY_SOURCES = ["workday", "icims", "amazon"] as const;
-const WORKER_ONLY_URL_RE = "(myworkdayjobs\\.com|icims\\.com|amazon\\.jobs)";
+/**
+ * ATSs whose CloudFront/WAF rejects datacenter IPs (GitHub Actions, Vercel): left for the Chrome extension's Queue Mode
+ * on his own browser. Only a local run (his machine) still claims them.
+ */
+export const EXTENSION_ONLY_SOURCES = ["workday", "smartrecruiters"] as const;
+export const EXTENSION_MISSING = "Needs you: finish in Chrome extension";
+
+const SOURCE_URL_RE: Record<string, string> = {
+  workday: "myworkdayjobs\\.com|myworkdaysite\\.com",
+  icims: "icims\\.com",
+  amazon: "amazon\\.jobs",
+  smartrecruiters: "smartrecruiters\\.com",
+};
 
 export function excludedSourcesForRuntime(env: NodeJS.ProcessEnv = process.env): string[] {
-  return env.VERCEL ? [...WORKER_ONLY_SOURCES] : [];
+  if (env.VERCEL) return [...new Set([...WORKER_ONLY_SOURCES, ...EXTENSION_ONLY_SOURCES])];
+  if (env.GITHUB_ACTIONS) return [...EXTENSION_ONLY_SOURCES];
+  return [];
+}
+
+/** Apply-URL regex for the excluded sources (by host), or null when none have a known host. */
+export function excludedUrlRe(excludeSources: string[]): string | null {
+  const parts = excludeSources.map((s) => SOURCE_URL_RE[s]).filter(Boolean);
+  return parts.length ? `(${parts.join("|")})` : null;
 }
 
 /** SQL filter on applications (alias-free) that drops jobs from the excluded ATSs, by job source or apply URL host. */
 function excludeSql(excludeSources: string[]) {
   if (!excludeSources.length) return sql``;
-  return sql`AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = applications.job_id AND (j.source = ANY(${excludeSources}::text[]) OR j.apply_url ~* ${WORKER_ONLY_URL_RE}))`;
+  const re = excludedUrlRe(excludeSources);
+  return re
+    ? sql`AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = applications.job_id AND (j.source = ANY(${excludeSources}::text[]) OR j.apply_url ~* ${re}))`
+    : sql`AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = applications.job_id AND j.source = ANY(${excludeSources}::text[]))`;
+}
+
+/**
+ * On a datacenter runtime, queued Workday / SmartRecruiters applications go to Needs info with an "Open in Chrome
+ * extension" marker (Queue Mode picks them up) instead of burning worker minutes on a guaranteed WAF block.
+ */
+export async function routeExtensionOnly(env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  if (!env.VERCEL && !env.GITHUB_ACTIONS) return 0;
+  const sources = [...EXTENSION_ONLY_SOURCES];
+  const re = excludedUrlRe(sources)!;
+  const note = "Workday / SmartRecruiters block automated browsers on cloud servers. Finish it with the Applykar Chrome extension (Start Queue).";
+  const result = await getDb().execute(sql`
+    UPDATE applications SET status = 'needs_info', updated_at = now(),
+      missing = ARRAY[${EXTENSION_MISSING}::text],
+      proof_note = ${note},
+      events = coalesce(events, '[]'::jsonb) || jsonb_build_array(jsonb_build_object('at', now(), 'kind', 'extension_queue', 'text', ${note}::text))
+    WHERE status = 'queued' AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = applications.job_id AND (j.source = ANY(${sources}::text[]) OR j.apply_url ~* ${re}))
+    RETURNING id`);
+  const rows = ("rows" in result ? result.rows : result) as unknown[];
+  return rows.length;
 }
 
 export async function claimQueued(limit: number, onlyId?: string, excludeSources: string[] = []): Promise<{ id: string; profileId: string; jobId: string }[]> {
@@ -371,7 +420,12 @@ export async function processApplication(
         // After the rule/resume answers: one batched AI call for what is still missing. Any gateway error -> [] (old behaviour).
         llmAnswer: async (unanswered) => {
           const description = (await fullDescription(app.jobId).catch(() => "")).slice(0, 4000);
-          return draftAnswersWithLlm(unanswered, { ...ctx, jobDescription: description });
+          return draftAnswersWithLlm(unanswered, { ...ctx, jobDescription: description }, {
+            chat,
+            onStats: (st) => {
+              void addEvent(app.id, "llm", llmStatsText(st)).catch(() => undefined);
+            },
+          });
         },
         onLlmAccepted: (accepted) => {
           llmDrafts.push(...accepted);
@@ -525,6 +579,7 @@ export async function drainQueue(
   const budget = options.budgetMs ?? 230_000;
   const lanes = Math.max(1, Math.min(8, options.concurrency ?? Number(process.env.APPLY_CONCURRENCY || 3)));
   const exclude = excludedSourcesForRuntime();
+  await routeExtensionOnly().catch(() => 0);
   let processed = 0;
   let requeued = 0;
   let launchMs: number | null = null;

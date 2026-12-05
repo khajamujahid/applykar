@@ -12,6 +12,7 @@ const order = (key: string) => {
 };
 import type { ResumeData } from "@/lib/resume/types";
 import { getAnswers, listProfiles } from "@/lib/services/profiles";
+import { topMissingQuestions } from "@/lib/services/missing-report";
 
 export const dynamic = "force-dynamic";
 
@@ -35,11 +36,14 @@ export default async function ProfilesPage({ searchParams }: { searchParams: Pro
     remote: get("remote") || (selected.locations.some((l) => /remote/i.test(l)) ? "Yes" : "No"),
     jobType: get("job_type") || (selected.prefersC2c ? "Contract (C2C), Full-time" : "Full-time"),
   };
+  const top = await topMissingQuestions(selected.id, answers).catch(() => []);
+  const blocking = new Map<string, number>();
+  for (const m of top) if (m.key) blocking.set(m.key, (blocking.get(m.key) ?? 0) + m.count);
   const saved = answers
     .filter((a) => !HIDDEN_ANSWER_KEYS.has(a.key))
     .map((a) => {
       const entry = catalogEntry(a.key);
-      return { key: a.key, question: entry?.question ?? a.question, answer: a.answer, label: entry?.label ?? a.question, group: entry?.group ?? "Custom questions", custom: !entry, auto: a.source === "auto_resume" || a.source === "auto_llm", source: a.source ?? null };
+      return { key: a.key, question: entry?.question ?? a.question, answer: a.answer, label: entry?.label ?? a.question, group: entry?.group ?? "Custom questions", custom: !entry, auto: a.source === "auto_resume" || a.source === "auto_llm", source: a.source ?? null, blocking: blocking.get(a.key) ?? 0 };
     })
     .sort((x, y) => order(x.key) - order(y.key));
   return (
@@ -58,6 +62,7 @@ export default async function ProfilesPage({ searchParams }: { searchParams: Pro
       }}
       personal={personal}
       answers={saved}
+      topMissing={top.filter((m) => !m.answered).slice(0, 10).map((m) => ({ question: m.question, count: m.count }))}
     />
   );
 }

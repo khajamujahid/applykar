@@ -61,6 +61,8 @@
   var filledTotal = 0, blankSet = {}, packet = null, matcher = null, started = false, applied = false, session = null;
   var autoSubmitOn = true, autoStopped = false, submitClicks = 0, lastFillAt = Date.now(), ticking = false, aiRounds = 0, aiUnavailable = false, asked = {}, countdown = null, clickedAt = 0;
   var flaggedLabels = [];
+  // Read-only view for workday.js (same isolated world): has this frame finished filling for now?
+  globalThis.ApplykarFinishState = function () { return { started: started, applied: applied, ticking: ticking, lastFillAt: lastFillAt, autoSubmitOn: autoSubmitOn, autoStopped: autoStopped, submitClicks: submitClicks }; };
 
   try {
     chrome.storage.local.get(["autoSubmit"], function (s) { autoSubmitOn = !s || s.autoSubmit !== false; });

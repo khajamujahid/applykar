@@ -50,7 +50,7 @@ async function finishPacketFor(session) {
   return { packet, resumeB64 };
 }
 
-chrome.tabs.onRemoved.addListener((tabId) => chrome.storage.session.remove("finish:" + tabId));
+chrome.tabs.onRemoved.addListener((tabId) => chrome.storage.session.remove(["finish:" + tabId, "wd:" + tabId]));
 
 // ---- Tailor & Fill -------------------------------------------------------------------------------------------
 // Reads the job on the page, saves it in Applykar, tailors the resume, then lets finish.js fill (and optionally submit) the form.
@@ -67,7 +67,7 @@ function progress(tabId, stage, title, sub, extra) {
   return chrome.tabs.sendMessage(tabId, { type: "tf-progress", stage, title, sub: sub || "", ...(extra || {}) }, { frameId: 0 }).catch(() => undefined);
 }
 
-const PAGE_FILES = ["page-logic.js", "content.js"];
+const PAGE_FILES = ["page-logic.js", "content.js", "workday-logic.js", "workday.js"];
 const FRAME_FILES = ["autofill.js", "submit.js", "finish.js"];
 
 /** Pages that were open before the extension was installed or updated have no content scripts yet; add them. */
@@ -194,9 +194,39 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const result = await api("/api/extension/finish/" + s.appId + "/applied", { method: "POST", body: { how: message.how, auto: message.auto === true } });
       if (!result.error) chrome.tabs.sendMessage(tabId, { type: "finish-done" }, { frameId: 0 }).catch(() => undefined);
       sendResponse(result);
+      if (!result.error) queueOnApplied(s.appId);
     });
     return true;
   }
+  if (message.type === "wd-state-get" && tabId != null) {
+    chrome.storage.session.get("wd:" + tabId).then((got) => sendResponse({ state: got["wd:" + tabId] || null }));
+    return true;
+  }
+  if (message.type === "wd-state-set" && tabId != null) {
+    chrome.storage.session.set({ ["wd:" + tabId]: message.state || null }).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (message.type === "wd-login" && tabId != null) {
+    // The saved Workday login, only for this tab's own application and only on a Workday host (checked server-side too).
+    finishSession(tabId).then(async (s) => {
+      if (!s) return sendResponse({ error: "No application attached to this tab." });
+      if (!/^https:\/\/[^/]*\.(myworkdayjobs|myworkdaysite)\.com\//i.test((sender.tab && sender.tab.url) || "")) return sendResponse({ error: "Not a Workday page." });
+      sendResponse(await api("/api/extension/finish/" + s.appId + "/ats-login", { method: "POST", body: { url: sender.tab.url } }));
+    });
+    return true;
+  }
+  if (message.type === "wd-verify" && tabId != null) {
+    finishSession(tabId).then(async (s) => {
+      if (!s) return sendResponse({ error: "No application attached to this tab." });
+      sendResponse(await api("/api/extension/finish/" + s.appId + "/verify-link", { method: "POST", body: { since: message.since } }));
+    });
+    return true;
+  }
+  if (message.type === "queue-start") { queueStart().then(sendResponse); return true; }
+  if (message.type === "queue-skip") { queueNext("skipped").then(() => sendResponse({ ok: true })); return true; }
+  if (message.type === "queue-stop") { queueStop().then(() => sendResponse({ ok: true })); return true; }
+  if (message.type === "queue-status") { queueState().then((q) => sendResponse({ queue: q })); return true; }
+  if (message.type === "queue-peek") { api("/api/extension/queue").then((d) => sendResponse(d.error ? d : { count: d.count || 0 })); return true; }
   if (message.type === "capture") {
     api("/api/extension/capture", { method: "POST", body: message.job }).then(sendResponse);
     return true;
@@ -207,3 +237,100 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   return false;
 });
+
+// ---- Queue Mode ------------------------------------------------------------------------------------------------
+// Opens each queued job (captcha Needs-info, Workday / SmartRecruiters) in one tab: tailor, fill, wait for you to tick the
+// captcha or for auto-submit, see the confirmation, mark it applied, then open the next one. Never touches a captcha.
+
+async function queueState() {
+  const got = await chrome.storage.local.get("queue");
+  return got.queue || null;
+}
+
+async function setQueue(q) {
+  await chrome.storage.local.set({ queue: q });
+}
+
+async function queueStart() {
+  const data = await api("/api/extension/queue");
+  if (data.error) return data;
+  const items = (data.items || []).filter((i) => i && i.id && /^https:\/\//i.test(i.formUrl || ""));
+  if (!items.length) return { ok: true, count: 0 };
+  const tab = await chrome.tabs.create({ url: "about:blank", active: true });
+  await setQueue({ active: true, items, index: -1, tabId: tab.id, applied: [], skipped: [], current: null, advancedFor: null, startedAt: Date.now() });
+  queueNext(null);
+  return { ok: true, count: items.length };
+}
+
+async function queueStop() {
+  const q = await queueState();
+  if (!q) return;
+  q.active = false;
+  await setQueue(q);
+  if (q.tabId != null) progress(q.tabId, "reading", "Queue stopped.", "Applied " + q.applied.length + ", skipped " + q.skipped.length + ".", { warn: true });
+}
+
+async function queueOnApplied(appId) {
+  const q = await queueState();
+  if (!q || !q.active || q.current !== appId || q.advancedFor === appId) return;
+  q.advancedFor = appId;
+  await setQueue(q);
+  setTimeout(() => queueNext("applied"), 2500);
+}
+
+async function queueTab(q) {
+  if (q.tabId != null) {
+    try { await chrome.tabs.get(q.tabId); return q.tabId; } catch (e) { /* closed */ }
+  }
+  const tab = await chrome.tabs.create({ url: "about:blank", active: true });
+  return tab.id;
+}
+
+async function queueNext(outcome) {
+  const q = await queueState();
+  if (!q || !q.active) return;
+  if (q.index >= 0 && q.items[q.index] && outcome) (outcome === "applied" ? q.applied : q.skipped).push(q.items[q.index].id);
+  q.index += 1;
+  if (q.index >= q.items.length) {
+    q.active = false;
+    await setQueue(q);
+    if (q.tabId != null) progress(q.tabId, "reading", "Queue finished.", "Applied " + q.applied.length + ", skipped " + q.skipped.length + ".", {});
+    return;
+  }
+  const item = q.items[q.index];
+  q.current = item.id;
+  q.advancedFor = null;
+  q.tabId = await queueTab(q);
+  await setQueue(q);
+  const tabId = q.tabId;
+  const label = "Queue " + (q.index + 1) + "/" + q.items.length + " · " + item.title + " · " + item.company;
+  keepAlive(true);
+  try {
+    await chrome.storage.session.remove("wd:" + tabId);
+    await chrome.storage.session.set({ ["finish:" + tabId]: { appId: item.id, at: Date.now(), tailorFill: true, queue: true } });
+    // Tailor before the form loads, so the fill uploads the tailored PDF.
+    const tailored = await api("/api/extension/finish/" + item.id + "/tailor", { method: "POST" });
+    const fresh = await queueState();
+    if (!fresh || !fresh.active || fresh.current !== item.id) return;
+    const loadedP = waitForLoad(tabId, 30000);
+    await chrome.tabs.update(tabId, { url: item.formUrl, active: true });
+    await loadedP;
+    const note = tailored.error ? "Original resume (tailoring unavailable)" : tailored.tailored ? "Resume tailored" + (tailored.score != null ? " (match " + tailored.score + "%)" : "") : "Original resume";
+    await progress(tabId, "filling", label, note + (item.reason === "captcha" ? ". Tick the captcha when it appears; I never touch it." : item.ats === "workday" ? ". Workday: I'll sign in and click Next for you." : ""));
+    const opened = await askTab(tabId, { type: "tf-apply" });
+    if (opened && opened.mode === "link" && opened.href && item.ats !== "workday") await chrome.tabs.update(tabId, { url: opened.href });
+    else chrome.tabs.sendMessage(tabId, { type: "tf-run" }).catch(() => undefined);
+  } finally {
+    keepAlive(false);
+  }
+}
+
+function waitForLoad(tabId, ms) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; chrome.tabs.onUpdated.removeListener(listener); clearTimeout(timer); resolve(v); };
+    const listener = (id, info) => { if (id === tabId && info.status === "complete") finish(true); };
+    const timer = setTimeout(() => finish(true), ms);
+    chrome.tabs.onUpdated.addListener(listener);
+  });
+}

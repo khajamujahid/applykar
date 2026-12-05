@@ -118,8 +118,9 @@ describe("pipeline helpers", () => {
     expect(proofNoteFor({ status: "failed", proofNote: null })).toMatch(/could not be completed/);
     expect(proofNoteFor({ status: "applied", proofNote: "Thanks" })).toBe("Thanks");
   });
-  it("Vercel leaves Workday/iCIMS/Amazon for the GitHub worker", () => {
-    expect(excludedSourcesForRuntime({ VERCEL: "1" } as unknown as NodeJS.ProcessEnv)).toEqual(["workday", "icims", "amazon"]);
-    expect(excludedSourcesForRuntime({ GITHUB_ACTIONS: "true" } as unknown as NodeJS.ProcessEnv)).toEqual([]);
+  it("Vercel leaves Workday/iCIMS/Amazon for the GitHub worker; Workday/SmartRecruiters stay off both clouds (extension)", () => {
+    expect(excludedSourcesForRuntime({ VERCEL: "1" } as unknown as NodeJS.ProcessEnv)).toEqual(["workday", "icims", "amazon", "smartrecruiters"]);
+    expect(excludedSourcesForRuntime({ GITHUB_ACTIONS: "true" } as unknown as NodeJS.ProcessEnv)).toEqual(["workday", "smartrecruiters"]);
+    expect(excludedSourcesForRuntime({} as unknown as NodeJS.ProcessEnv)).toEqual([]);
   });
 });

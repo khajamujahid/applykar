@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Applykar",
-  "version": "0.4.0",
-  "description": "Tailor & Fill: tailors your resume to the job, fills the employer form, and presses Submit when it is complete. You complete any captcha.",
+  "version": "0.5.0",
+  "description": "Tailor & Fill + Queue Mode: tailors your resume, fills the form, signs in to Workday and clicks Next, and submits when complete. You complete any captcha.",
   "action": {
     "default_title": "Applykar",
     "default_popup": "popup.html"
@@ -55,6 +55,17 @@
       ],
       "css": [
         "button.css"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://*.myworkdayjobs.com/*",
+        "https://*.myworkdaysite.com/*"
+      ],
+      "js": [
+        "workday-logic.js",
+        "workday.js"
       ],
       "run_at": "document_idle"
     }

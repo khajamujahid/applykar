@@ -85,3 +85,37 @@ document.getElementById("forget").addEventListener("click", async () => {
 });
 
 load();
+
+// ---- Queue Mode ----
+const qStart = document.getElementById("qStart");
+const qNote = document.getElementById("qNote");
+const qRun = document.getElementById("qRun");
+const qStatus = document.getElementById("qStatus");
+async function queueRefresh() {
+  const r = await chrome.runtime.sendMessage({ type: "queue-status" }).catch(() => null);
+  const q = r && r.queue;
+  if (q && q.active) {
+    qStart.hidden = true;
+    qRun.hidden = false;
+    const item = q.items[q.index];
+    qStatus.textContent = "Job " + (q.index + 1) + " of " + q.items.length + (item ? ": " + item.title + " · " + item.company : "") + ". Applied " + q.applied.length + ", skipped " + q.skipped.length + ".";
+    return;
+  }
+  qStart.hidden = false;
+  qRun.hidden = true;
+  const peek = await chrome.runtime.sendMessage({ type: "queue-peek" }).catch(() => null);
+  if (peek && !peek.error) {
+    qStart.textContent = "Start Queue (" + peek.count + " job" + (peek.count === 1 ? "" : "s") + ")";
+    qStart.disabled = !peek.count;
+  }
+}
+qStart.addEventListener("click", async () => {
+  qNote.textContent = "Loading the queue…";
+  const r = await chrome.runtime.sendMessage({ type: "queue-start" }).catch(() => null);
+  if (!r || r.error) { qNote.textContent = (r && r.error) || "Couldn't load the queue."; return; }
+  if (!r.count) { qNote.textContent = "Nothing in the queue right now."; return; }
+  setTimeout(() => window.close(), 500);
+});
+document.getElementById("qSkip").addEventListener("click", async () => { await chrome.runtime.sendMessage({ type: "queue-skip" }); queueRefresh(); });
+document.getElementById("qStop").addEventListener("click", async () => { await chrome.runtime.sendMessage({ type: "queue-stop" }); queueRefresh(); });
+chrome.storage.local.get(["token"], (s) => { if (s && s.token) queueRefresh(); });

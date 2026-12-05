@@ -18,6 +18,15 @@
     </section>
     <section id="ready" hidden>
       <button id="tf" type="button" class="primary">Tailor &amp; Fill this page</button>
+      <div id="queueBox">
+        <button id="qStart" type="button" class="primary">Start Queue</button>
+        <p class="hint" id="qNote">Captcha and Workday jobs, one after another. You tick each captcha; I fill, sign in to Workday, click Next and submit.</p>
+        <div id="qRun" hidden>
+          <p class="hint" id="qStatus"></p>
+          <button id="qSkip" type="button">Skip this job</button>
+          <button id="qStop" type="button">Stop queue</button>
+        </div>
+      </div>
       <label class="check"><input id="auto" type="checkbox" checked /> Auto-submit when the form is complete</label>
       <p class="hint" id="tfNote">Open a job or application page, then click. You complete any captcha; I never touch it.</p>
       <label>Profile<select id="profile"></select></label>

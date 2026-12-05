@@ -13,7 +13,8 @@ describe("Tailor & Fill question triage", () => {
   it("flags sensitive questions and never sends them to the AI", () => {
     const r = triageQuestions([{ label: "Social security number", required: true }, { label: "Do you consent to a background check?", required: false }], ctx);
     expect(r.forAi).toHaveLength(0);
-    expect(r.flagged.map((f) => f.reason)).toEqual(["sensitive", "sensitive"]);
+    // SSN is hard-sensitive; background-check consent is the consent tier (only a saved answer fills it).
+    expect(r.flagged.map((f) => f.reason)).toEqual(["sensitive", "consent"]);
   });
 
   it("sends only required, non-sensitive free-text questions to the AI", () => {

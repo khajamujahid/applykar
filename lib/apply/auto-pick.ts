@@ -14,7 +14,7 @@ import type { JobType, ScoredJob } from "@/lib/domain";
 import { applyTarget } from "@/lib/apply/hosts";
 import { searchJobs } from "@/lib/services/jobs";
 import { getAnswers, getProfile } from "@/lib/services/profiles";
-import { getSettings, queueApply } from "@/lib/apply/pipeline";
+import { EXTENSION_ONLY_SOURCES, fullDescription, getSettings, queueApply } from "@/lib/apply/pipeline";
 
 /** Roles in his lane (software / data / AI engineering). Titles outside it are never auto-applied. */
 const LANE = /\b(software|developer|engineer|engineering|full[- ]?stack|back[- ]?end|front[- ]?end|data|python|sql|machine learning|ml|ai|scientist|analyst|platform|cloud|devops|sre|etl)\b/i;
@@ -45,6 +45,30 @@ export function isNotCitizen(savedAnswer: string | null | undefined): boolean {
 /** True when the saved clearance answer is No / None and the resume mentions no clearance (never guessed, never filled). */
 export function lacksClearance(savedAnswer: string | null | undefined, resumeText: string): boolean {
   return /^\s*(no|none)\b/i.test(savedAnswer ?? "") && !/\bclearance\b|\bts\s*\/\s*sci\b|\btop secret\b/i.test(resumeText);
+}
+
+/** Non-English job description: foreign function words clearly outnumber English ones. */
+export function isNonEnglishDescription(text: string): boolean {
+  const sample = ` ${text.slice(0, 4000).toLowerCase()} `;
+  const count = (re: RegExp) => (sample.match(re) ?? []).length;
+  const english = count(/\s(the|and|you|with|for|our|will|are|your)\s/g);
+  const foreign = count(/\s(und|der|die|das|wir|het|een|wij|les|des|nous|vous|para|con|los|las|una|que|per|della|sie|ihre)\s/g);
+  return foreign >= 12 && foreign > english * 1.5;
+}
+
+const CLOSED_JD_RE = /no longer accepting applications|this (job|position|posting) (is )?(no longer available|has (been )?(closed|filled|expired))|position has been filled|job (posting )?(has )?expired/i;
+
+/**
+ * Why a full job description can't be finished by the bot (checked before queueing), or null. Clearance / citizenship
+ * follow his saved answers; closed and non-English postings are always skipped.
+ */
+export function descriptionBlocker(text: string, opts: { skipClearance: boolean; skipCitizenOnly: boolean }): string | null {
+  if (!text.trim()) return null;
+  if (CLOSED_JD_RE.test(text.slice(0, 3000))) return "closed";
+  if (opts.skipClearance && requiresClearance(text)) return "clearance";
+  if (opts.skipCitizenOnly && requiresCitizenship(text)) return "citizenship";
+  if (isNonEnglishDescription(text)) return "non_english";
+  return null;
 }
 
 /** Per-ATS and per-company outcomes of past attempts, used to put captcha-light sites first (never to solve captchas). */
@@ -101,6 +125,10 @@ export function pickJobs(
   return out;
 }
 
+function byIdTitle(list: { id: string; title: string }[], id: string): string {
+  return list.find((j) => j.id === id)?.title ?? "";
+}
+
 async function countSince(where: ReturnType<typeof sql>): Promise<number> {
   const rows = await getDb().execute(sql`SELECT count(*)::int AS n FROM applications WHERE ${where}`);
   const list = ("rows" in rows ? rows.rows : rows) as { n: number }[];
@@ -149,7 +177,10 @@ export async function autoQueue(options: { dry?: boolean; force?: boolean; limit
   const result = await searchJobs(profileId, { ...filters, tab: "recommended" }).catch(() => searchJobs(profileId, { ...filters, tab: "newest" }));
   const ids = result.jobs.map((j) => j.id);
   const rows = ids.length ? await getDb().select({ id: jobs.id, source: jobs.source, externalId: jobs.externalId, applyUrl: jobs.applyUrl, w2Only: jobs.w2Only, usScope: jobs.usScope, description: jobs.descriptionText }).from(jobs).where(inArray(jobs.id, ids)) : [];
-  const supported = new Set(rows.filter((r) => applyTarget(r)).map((r) => r.id));
+  // Workday / SmartRecruiters block cloud IPs: on Vercel / GitHub Actions they're left for the extension's Queue Mode.
+  const cloud = Boolean(process.env.VERCEL || process.env.GITHUB_ACTIONS);
+  const extensionOnly = new Set<string>(EXTENSION_ONLY_SOURCES);
+  const supported = new Set(rows.filter((r) => { const t = applyTarget(r); return t && !(cloud && extensionOnly.has(t.source)); }).map((r) => r.id));
   const meta = new Map(rows.map((r) => [r.id, r]));
   // Captcha-light sites first: rank by the score adjusted with what past runs learned about each ATS and company.
   const stats = await loadOutcomeStats(profileId).catch(() => ({ ats: {}, company: {} }) as OutcomeStats);
@@ -162,7 +193,15 @@ export async function autoQueue(options: { dry?: boolean; force?: boolean; limit
   const skipClearance = lacksClearance(savedAnswer("security_clearance"), profile.resumeText ?? "");
   const skipCitizenOnly = isNotCitizen(savedAnswer("us_citizen"));
   const ranked = [...result.jobs].sort((x, y) => rank(y) - rank(x)).map((j) => ({ ...j, w2Only: Boolean(meta.get(j.id)?.w2Only), clearanceRequired: requiresClearance(`${j.title} ${meta.get(j.id)?.description ?? ""}`), citizenOnly: requiresCitizenship(`${j.title} ${meta.get(j.id)?.description ?? ""}`), usScope: (meta.get(j.id)?.usScope ?? "unknown") as ScoredJob["usScope"] }));
-  const picks = pickJobs(ranked, { types, skipClearance, skipCitizenOnly, skipW2Only: profile.skipW2Only, usaOnly: profile.usaOnly, minScore: AUTO_MIN_SCORE, limit: room, supported: (id) => supported.has(id) });
+  const candidates = pickJobs(ranked, { types, skipClearance, skipCitizenOnly, skipW2Only: profile.skipW2Only, usaOnly: profile.usaOnly, minScore: AUTO_MIN_SCORE, limit: room * 3, supported: (id) => supported.has(id) });
+  // Full-description check before queueing (the excerpt misses most clearance / citizenship / closed wording).
+  const picks: string[] = [];
+  for (const id of candidates) {
+    if (picks.length >= room) break;
+    const text = await fullDescription(id).catch(() => meta.get(id)?.description ?? "");
+    if (descriptionBlocker(`${byIdTitle(result.jobs, id)} ${text}`, { skipClearance, skipCitizenOnly })) continue;
+    picks.push(id);
+  }
   const byId = new Map(result.jobs.map((j) => [j.id, j]));
   if (!options.dry) for (const id of picks) await queueApply(profileId, id);
   return { on: true, picked: picks.map((id) => { const j = byId.get(id)!; return { id, title: j.title, companyName: j.companyName, score: j.score, jobType: j.jobType }; }) };
