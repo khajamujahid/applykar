@@ -267,6 +267,31 @@ function controlLocator(page: Page, id: string) {
 
 const GENERATED_ID = /FabricTextField-\d+|fab-select\d+|^#:r[0-9a-z]+:|^#mui-\d+/;
 
+const PHONE_CODE_OPTION = /\+\d{1,4}$/;
+const NONE_OPTION = /^(none( of the above)?|n\/?a|not applicable|i have not|i haven'?t)\.?$/i;
+
+/**
+ * Index of the option to click in an open picker, or -1. Drops phone-country-code entries ("Norway+47") that other
+ * widgets keep in the DOM, picks only in short lists, and maps a "No" answer to "None of the Above" when there is no No.
+ */
+export function pickComboOption(value: string, texts: string[], label = ""): number {
+  const keep = texts.map((t, i) => ({ t, i })).filter(({ t }) => t && (/phone|country|dial|code/i.test(label) || !PHONE_CODE_OPTION.test(t)));
+  if (!keep.length || keep.length > 25) return -1;
+  const list = keep.map((k) => k.t);
+  const pick = matchOption(value, list);
+  if (pick && list.includes(pick) && !(/^no\b/i.test(value.trim()) && !/^no\b/i.test(pick) && !NONE_OPTION.test(pick))) return keep[list.indexOf(pick)]!.i;
+  if (/^no\.?$/i.test(value.trim())) {
+    const none = keep.find((k) => NONE_OPTION.test(k.t));
+    if (none) return none.i;
+  }
+  // An approved auto-agree answer ("I agree") on a plain Yes/No picker is "Yes".
+  if (/^(i )?(agree|accept|consent|acknowledge)\b/i.test(value.trim())) {
+    const yes = keep.find((k) => /^yes\b/i.test(k.t));
+    if (yes && keep.length <= 3) return yes.i;
+  }
+  return -1;
+}
+
 async function fillControl(page: Page, id: string, value: string, label?: string): Promise<void> {
   if (label && GENERATED_ID.test(id)) {
     // Generated ids change on re-render (BambooHR); go straight to the field by its label.
@@ -341,11 +366,11 @@ async function fillControl(page: Page, id: string, value: string, label?: string
     const options = page.locator(optionSel);
     await options.first().waitFor({ timeout: 2_500 }).catch(() => undefined);
     const texts = (await options.allInnerTexts().catch(() => [] as string[])).map((t) => t.replace(/\s+/g, " ").trim());
-    // Short lists: pick directly. Long lists (countries) are filtered by typing first.
-    const pick = texts.length && texts.length <= 25 ? matchOption(value, texts) : null;
-    if (process.env.APPLY_DEBUG) console.log(`  combo ${label}: value=${JSON.stringify(value)} listId=${listId} options=${texts.length} pick=${JSON.stringify(pick)}`);
-    if (pick && texts.includes(pick)) {
-      await options.nth(texts.indexOf(pick)).click({ timeout: 3_000 }).catch(() => undefined);
+    // Short lists: pick directly (ignoring a phone-code picker's hidden list that leaks in). Long lists are filtered by typing.
+    const at = pickComboOption(value, texts, label);
+    if (process.env.APPLY_DEBUG) console.log(`  combo ${label}: value=${JSON.stringify(value)} listId=${listId} options=${texts.length} pick=${JSON.stringify(at >= 0 ? texts[at] : null)}`);
+    if (at >= 0) {
+      await options.nth(at).click({ timeout: 3_000 }).catch(() => undefined);
       return;
     }
     if (!isInput) {

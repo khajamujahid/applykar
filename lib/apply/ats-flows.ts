@@ -215,6 +215,35 @@ function workdayValue(field: WorkdayField, request: ApplyRequest): string | null
   }
 }
 
+/** What an unanswered Workday field looks like to the LLM: a text box, or a choice with its option texts (read once). */
+async function workdayFieldShape(page: Page, field: WorkdayField): Promise<{ kind: "text" | "choice"; options: string[] } | null> {
+  const c = field.container;
+  const labels = async () => (await c.locator("label").allInnerTexts().catch(() => [] as string[])).map((t) => t.trim()).filter((t) => t && t !== field.label);
+  if ((await c.locator("input[type='radio']").count().catch(() => 0)) > 0 || (await c.locator("input[type='checkbox']").count().catch(() => 0)) > 1) {
+    const options = await labels();
+    return options.length ? { kind: "choice", options } : null;
+  }
+  const select = c.locator("select").first();
+  if ((await select.count().catch(() => 0)) > 0) {
+    const options = (await select.locator("option").allInnerTexts().catch(() => [] as string[])).map((t) => t.trim()).filter((t) => t && !/^select/i.test(t));
+    return options.length ? { kind: "choice", options } : null;
+  }
+  const button = c.locator("button[aria-haspopup='listbox']").first();
+  if ((await button.count().catch(() => 0)) > 0) {
+    await button.click({ timeout: 5_000 }).catch(() => undefined);
+    const listId = (await button.getAttribute("aria-controls").catch(() => "")) || "";
+    const options = page.locator(listId ? `[id="${listId}"] [role='option']` : "[role='listbox']:visible [role='option'], [role='option']:visible");
+    await options.first().waitFor({ timeout: 3_000 }).catch(() => undefined);
+    for (let i = 0; i < 12 && (await options.count().catch(() => 0)) <= 1; i++) await page.waitForTimeout(250);
+    const texts = (await options.allInnerTexts().catch(() => [] as string[])).map((t) => t.trim()).filter((t) => t && !/^select/i.test(t));
+    await page.keyboard.press("Escape").catch(() => undefined);
+    return texts.length && texts.length <= 60 ? { kind: "choice", options: texts } : null;
+  }
+  if ((await c.locator("input[type='checkbox']").count().catch(() => 0)) === 1) return null;
+  const box = (await c.locator("input:not([type='hidden']):not([type='checkbox']):not([type='radio']), textarea").count().catch(() => 0)) > 0;
+  return box ? { kind: "text", options: [] } : null;
+}
+
 async function fillWorkdayField(page: Page, field: WorkdayField, value: string): Promise<boolean> {
   const c = field.container;
   const boxes = c.locator("input[type='checkbox']");
@@ -745,25 +774,25 @@ async function fillWorkdayStep(page: Page, request: ApplyRequest): Promise<strin
       unanswered.push({ field, missingLabel });
     }
   }
-  // One LLM pass for required free-text boxes nothing else could answer (dropdowns stay missing: no options here).
+  // One batched LLM pass for required fields nothing else could answer: free-text boxes plus dropdowns, selects and
+  // radio groups (options read once, answers validated with matchOption before filling).
   if (request.llmAnswer && unanswered.length) {
-    const textOnly: typeof unanswered = [];
+    const targets: { u: (typeof unanswered)[number]; kind: "text" | "choice"; options: string[] }[] = [];
     for (const u of unanswered) {
       if (/\(Needs you:/.test(u.missingLabel) || !llmEligible({ label: u.field.label, kind: "text" })) continue;
-      const isList = (await u.field.container.locator("button[aria-haspopup='listbox'], input[type='checkbox'], input[type='radio']").count().catch(() => 1)) > 0;
-      const hasBox = (await u.field.container.locator("input:not([type='hidden']):not([type='checkbox']):not([type='radio']), textarea").count().catch(() => 0)) > 0;
-      if (!isList && hasBox) textOnly.push(u);
+      const shape = await workdayFieldShape(page, u.field).catch(() => null);
+      if (shape) targets.push({ u, ...shape });
     }
-    if (textOnly.length) {
-      const asked = textOnly.map((u, i) => ({ id: `wd${i}`, label: u.field.label, kind: "text" as const, options: [] as string[] }));
+    if (targets.length) {
+      const asked = targets.map((t, i) => ({ id: `wd${i}`, label: t.u.field.label, kind: t.kind, options: t.options }));
       const got = await request.llmAnswer(asked).catch(() => ({}) as Record<string, string>);
       const accepted: LlmDraft[] = [];
-      for (const [i, u] of textOnly.entries()) {
+      for (const [i, t] of targets.entries()) {
         const value = acceptLlmAnswer(asked[i]!, got[`wd${i}`]);
-        if (!value || !(await fillWorkdayField(page, u.field, value).catch(() => false))) continue;
-        const at = missing.indexOf(u.missingLabel);
+        if (!value || !(await fillWorkdayField(page, t.u.field, value).catch(() => false))) continue;
+        const at = missing.indexOf(t.u.missingLabel);
         if (at >= 0) missing.splice(at, 1);
-        accepted.push({ label: u.field.label, answer: value });
+        accepted.push({ label: t.u.field.label, answer: value });
       }
       if (accepted.length) request.onLlmAccepted?.(accepted);
     }

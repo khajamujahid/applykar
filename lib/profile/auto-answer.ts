@@ -39,6 +39,31 @@ export const NON_ENGLISH_MISSING = "Non-English application form";
 const NON_ENGLISH_RE =
   /(^|[^\p{L}])(volledige naam|voornaam|achternaam|telefoon(nummer)?|woonplaats|motivatie(brief)?|sollicit\p{L}*|geboortedatum|vorname|nachname|telefonnummer|anschreiben|lebenslauf|wohnort|bewerbung\p{L}*|geburtsdatum|straße|anrede|prénom|nom de famille|téléphone|courriel|lettre de motivation|code postal|date de naissance|apellidos?|nombre( completo)?|teléfono|correo( electrónico)?|ciudad|carta de presentación|fecha de nacimiento|sobrenome|telefone|currículo|cognome|telefono|indirizzo)($|[^\p{L}])/iu;
 
+/** One label in Dutch/German/French/Spanish/Portuguese/Italian (form-field vocabulary). */
+const FOREIGN_WORD_RE = /(?<![\p{L}])(je|jouw|wij|jij|heb|hebt|woon|welke|graag|verwerkt|eerder|ontvangen|overeenkomsten?|wettelijke|werklocatie|voorkeur|akkoord|privacybeleid|het|een|voor|niet|ihre|sie|und|nicht|bitte|vous|votre|êtes|avez|usted|tiene|está|para)(?![\p{L}])/giu;
+
+export function isNonEnglishLabel(label: string): boolean {
+  if (NON_ENGLISH_RE.test(label)) return true;
+  return (label.match(FOREIGN_WORD_RE) ?? []).length >= 2;
+}
+
+/**
+ * Questions not worth saving as blank "fill once" answers: company-specific prompts (Why <Company>?, anything naming
+ * the employer), plain Date boxes, non-English labels, commercial-experience (answered from the resume), and status markers.
+ */
+export function notWorthRemembering(label: string, companyName?: string | null): boolean {
+  const q = label.replace(/\*/g, "").replace(/\s+/g, " ").trim();
+  if (!q) return true;
+  if (/needs you:|^non-english application form$|^resume$|^posting closed$/i.test(q)) return true;
+  if (WHY_COMPANY_RE.test(q) || /^why (this|our|us|the) (company|team|organization)\b/i.test(q)) return true;
+  if (/^(date|today'?s date|current date)\s*:?$/i.test(q)) return true;
+  if (/commercial\s+(?:(?:software|dev|development|engineering|programming)\s+)*experience/i.test(q)) return true;
+  if (isNonEnglishLabel(q)) return true;
+  const company = (companyName ?? "").trim();
+  if (company.length > 2 && q.toLowerCase().includes(company.toLowerCase())) return true;
+  return false;
+}
+
 /** True when most of the form's labels are Dutch/German/French/Spanish/Portuguese/Italian (he applies in English only). */
 export function isNonEnglishForm(labels: string[]): boolean {
   const list = labels.map((l) => l.trim()).filter((l) => l.length > 1);

@@ -449,7 +449,7 @@ export async function processApplication(
         return "skipped";
       }
       if (result.status === "skipped" && result.missing.length) {
-        const saved = await rememberQuestions(app.profileId, result.missing).catch(() => 0);
+        const saved = await rememberQuestions(app.profileId, result.missing, job.companyName).catch(() => 0);
         if (saved) await addEvent(app.id, "saved_questions", `Added ${saved} new question${saved > 1 ? "s" : ""} to your saved answers (Profiles) to fill once`).catch(() => undefined);
         return needsYou(`Needs ${result.missing.length} answer${result.missing.length > 1 ? "s" : ""} your resume can't answer.`, { ...common, missing: result.missing.slice(0, 20) });
       }

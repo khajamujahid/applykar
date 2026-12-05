@@ -6,6 +6,7 @@ import { ownerSettings, profiles, standardAnswers } from "@/lib/db/schema";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { applicationAddress } from "@/lib/inbox/extract";
 import { defaultAnswers, defaultProfile, maxProfiles } from "@/lib/profile/defaults";
+import { notWorthRemembering } from "@/lib/profile/auto-answer";
 import { ANSWER_CATALOG, CATALOG_KEYS, SECRET_ANSWER_KEYS, cleanQuestion, customAnswerKey, matchAnswerKey } from "@/lib/profile/answer-catalog";
 
 function asSeniority(values: string[]): Seniority[] {
@@ -89,12 +90,13 @@ export async function mergeDefaultAnswers(profileId: string, existing?: { key: s
 }
 
 /** Save questions the bot could not answer as blank saved answers (fill once, reused on every later form). */
-export async function rememberQuestions(profileId: string, labels: string[]): Promise<number> {
+export async function rememberQuestions(profileId: string, labels: string[], companyName?: string | null): Promise<number> {
   const answers = await getAnswers(profileId);
   const fresh: AnswerRecord[] = [];
   for (const raw of labels) {
     const question = cleanQuestion(raw);
     if (!question || question.length > 300 || /unsupported application site|^needs you: (captcha|blocked)|^amazon jobs (sign-in|account|password|application|step)|^already applied| verification code \(needs you|email confirmation link \(needs you|^email (verification code|confirmation link) \(/i.test(question)) continue;
+    if (notWorthRemembering(question, companyName)) continue;
     if (matchAnswerKey(question, answers)) continue;
     const key = customAnswerKey(question);
     if (!fresh.some((f) => f.key === key)) fresh.push({ key, question, answer: "" });
