@@ -273,6 +273,11 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
       }
     }
   }
+  // "Alma Mater": the school of his latest degree, from the resume.
+  if (!options.length && /^(alma mater|university|school|college|institution)( name| attended)?:?$/i.test(bare)) {
+    const school = ctx.resume?.education?.[0]?.university?.trim();
+    return school || null;
+  }
   const corpus = skillCorpus(ctx);
   const terms = questionTerms(q);
   // Report each skill with the resume's own casing ("React", not "react"); an alias hit reports the asked name.
@@ -308,7 +313,7 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     const why = autoAnswer("Why are you interested in this role?", [], ctx, kind);
     return why ? `Dear Hiring Team,\n\n${why}\n\nThank you for your time and consideration.`.slice(0, 1500) : null;
   }
-  if ((/what attracted you|why (do you want|are you interested|would you like|are you applying|did you apply)|why (this|our|us|the)\b|why .{0,30}(role|position|company|team|join)|what (interests|excites|draws) you|interest in (this|the|our|working)/i.test(q) || WHY_COMPANY_RE.test(bare)) && !options.length) {
+  if ((/what attracted you|what (brought|drew|led) you (to|here)|what (about|made) (this|the|our) (role|position|job|opportunity|company)\b.{0,30}(interest|appeal|attract|excite)|interested you|what makes you (a |an )?(good|great|strong|right|ideal|perfect) (fit|match|candidate)|looking for in (your|a|an) (next|new)|what makes .{2,30} special|why (do you want|are you interested|would you like|are you applying|did you apply)|why (this|our|us|the)\b|why .{0,30}(role|position|company|team|join)|what (interests|excites|draws) you|interest in (this|the|our|working)/i.test(q) || WHY_COMPANY_RE.test(bare)) && !options.length) {
     const ex = bestBullets(`${q} ${ctx.job?.title ?? ""}`, ctx, 1)[0];
     const skills = found.slice(0, 3).join(", ");
     const title = ctx.job?.title?.trim();
@@ -465,7 +470,7 @@ export function autoAnswer(label: string, options: string[], ctx: AutoContext, k
     if (picks.length) return picks.map((p) => `- ${p.text.replace(/\.$/, "")} (${p.role}, ${p.company})`).join("\n").slice(0, 1200);
   }
   // Free text from resume bullets only for open-ended prompts (never for short factual fields).
-  if (q.length > 25 && /\b(tell|describe|explain|why|how|example|share|walk|summar|what (experience|project|have you|did you|was your)|experience (with|in|using)|what (is|was|are|were) (a|an|the|your)\b.{0,60}\b(project|accomplish|achiev|challeng|proud|impact|strength|contribution)|what made|proud|exciting|excited|accomplish|achievement|significant impact|biggest|most (challenging|rewarding)|tell us|about yourself|additional information|anything else)/i.test(q)) {
+  if (q.length > 25 && /\b(tell|describe|explain|why|how|example|share|walk|summar|what (experience|project|have you|did you|was your)|experience (with|in|using)|what (is|was|are|were) (a|an|the|your)\b.{0,60}\b(project|accomplish|achiev|challeng|proud|impact|strength|contribution)|what made|areas .{0,40}(relevant|strongest)|most relevant (for|to) (this|the)|proud|exciting|excited|accomplish|achievement|significant impact|biggest|most (challenging|rewarding)|tell us|about yourself|additional information|anything else)/i.test(q)) {
     const picks = bestBullets(q, ctx, 2);
     if (!picks.length) return null;
     const [a, b] = picks;

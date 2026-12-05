@@ -38,3 +38,24 @@ describe("rememberQuestions guard", () => {
     expect(isNonEnglishLabel("What are you looking for in your next role?")).toBe(false);
   });
 });
+
+import { autoAnswer, type AutoContext } from "@/lib/profile/auto-answer";
+const rctx: AutoContext = {
+  resumeText: "Khaja. AI Software Engineer at Optum. Python, AWS, Kafka.",
+  job: { title: "Software Engineer", companyName: "Geordie AI" },
+  resume: {
+    workExperience: [{ role: "AI Software Engineer", company: "Optum", startDate: "Jul 2025", endDate: "Present", responsibilities: ["Built Python and Kafka data pipelines on AWS that served 2M members"], technologies: ["Python"] }],
+    education: [{ university: "University of New Haven", degree: "Master of Science (M.S.)", major: "Data Science", startDate: "Aug 2023", endDate: "May 2025" }],
+    skillCategories: [{ name: "Core", skills: ["Python", "AWS", "Kafka"] }],
+  } as never,
+};
+describe("essay prompts from the resume", () => {
+  it("answers fit / brought-you / looking-for / special prompts", () => {
+    for (const q of ["What makes you a good fit for this role?", "What brought you to this job posting", "What about this role interested you to apply?", "What are you looking for in your next role?", "What makes Geordie AI special according to you?"]) {
+      expect(autoAnswer(q, [], rctx), q).toMatch(/Optum|interested/);
+    }
+  });
+  it("Alma Mater -> latest school", () => {
+    expect(autoAnswer("Alma Mater", [], rctx)).toBe("University of New Haven");
+  });
+});
